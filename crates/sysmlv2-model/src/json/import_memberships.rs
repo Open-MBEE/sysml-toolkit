@@ -23,7 +23,7 @@ pub(super) fn checked_import_target(
 ) -> Option<ImportTarget> {
     fn charge(steps: &mut usize, n: usize) -> Option<()> {
         *steps = steps.saturating_add(n);
-        (*steps <= crate::eval::MAX_STEPS).then_some(())
+        (!super::structural_index::exhausted(*steps)).then_some(())
     }
     charge(steps, 12)?;
     if !raw.import_domains(b, steps)?.owner_complete(owner)

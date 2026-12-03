@@ -184,7 +184,10 @@ impl std::fmt::Display for SemanticExportError {
 impl std::error::Error for SemanticExportError {}
 
 /// The properties whose checked reads list a type's features or members,
-/// an expression's generated result among them.
+/// an expression's generated result among them. A read under any other
+/// name that lists an expression's features must be added here: the list
+/// is what has the semantic graph made before the first read, without
+/// which the read lists the result the expression would inherit.
 const LIST_FAMILY: &[&str] = &[
     "feature",
     "featureMembership",
@@ -241,14 +244,22 @@ impl ResolvedModel {
         // the row's certificates are stamped against the rows it reads. A
         // graph that cannot be made leaves the stored rows to answer, as
         // before.
-        if LIST_FAMILY.contains(&name) && self.generates_owned_result(e) {
-            let _ = self.b.ensure_semantic_graph();
-            self.sync_semantic_publication();
-        }
+        self.prepare_list_read(e, name);
         let mut row = self.take_checked_row();
         let result = self.property_with_row(e, name, &mut row);
         self.checked_row = row;
         result
+    }
+
+    /// Materialize the semantic graph before a member list of an
+    /// expression with a generated result is read (see [`Self::property`]),
+    /// so the list holds that result, not the one it would inherit without
+    /// it.
+    fn prepare_list_read(&mut self, e: ElementRef, name: &str) {
+        if LIST_FAMILY.contains(&name) && self.generates_owned_result(e) {
+            let _ = self.b.ensure_semantic_graph();
+            self.sync_semantic_publication();
+        }
     }
 
     /// The kept checked row, begun for one public read. The row keeps the
@@ -499,6 +510,7 @@ impl ResolvedModel {
         e: ElementRef,
         name: &str,
     ) -> Result<DerivedValue, PropertyError> {
+        self.prepare_list_read(e, name);
         let mut row = self.take_checked_row();
         let result = self.derived_exact_with_row(e, name, &mut row);
         self.checked_row = row;
@@ -515,20 +527,27 @@ impl ResolvedModel {
             return result;
         }
         if self.generates_owned_result(e) {
-            // Local result/binding additions do not certify every required
-            // family or existing-result expression, so entire collections
-            // remain qualified.
+            // The owned lists are derived from the owned relationships
+            // (`deriveElementOwnedElement`, `deriveNamespaceOwnedMembership`,
+            // `deriveNamespaceOwnedMember`, `deriveTypeOwnedFeatureMembership`,
+            // `deriveTypeOwnedFeature`), which the checked reader answers
+            // with the generated result among them: they are read from
+            // those rows, as `ownedRelationship` is. Until the generated
+            // result is among them the lists would lack a member the
+            // expression's grammar gives it, and stay qualified.
+            if let Some(list) = certified_types::OwnedList::named(name) {
+                if !self.owned_result_projection_ready(e) {
+                    return Err(PropertyError::Approximate);
+                }
+                return row.owned_list(self, e, list);
+            }
+            // The inherited lists are the certified Type sequences, answered
+            // above where they are; here they stay qualified, as do the
+            // result and the owned parameters until the result projection
+            // is ready.
             if matches!(
                 name,
-                "ownedElement"
-                    | "ownedMember"
-                    | "ownedFeature"
-                    | "ownedFeatureMembership"
-                    | "ownedMembership"
-                    | "member"
-                    | "membership"
-                    | "feature"
-                    | "featureMembership"
+                "member" | "membership" | "feature" | "featureMembership"
             ) || (matches!(name, "result" | "ownedParameter")
                 && !self.owned_result_projection_ready(e))
             {

@@ -131,6 +131,8 @@ fn reference_owned_results_share_identity_projections_under_every_closure_policy
                     assert_eq!(owned_members[0], result);
                     assert_eq!(r.element_type(owned_members[1]), "BindingConnector");
                     assert_eq!(many(&mut r, expression, "ownedElement"), owned_members);
+                    // The checked lists are read from the owned
+                    // relationships and agree with the compatibility ones.
                     for property in [
                         "ownedElement",
                         "ownedMember",
@@ -138,10 +140,18 @@ fn reference_owned_results_share_identity_projections_under_every_closure_policy
                         "ownedFeatureMembership",
                         "ownedMembership",
                     ] {
-                        assert_eq!(
-                            r.derived_exact(expression, property),
-                            Err(sysmlv2_parser::json::PropertyError::Approximate),
-                            "required library ancestry and the remaining expression rules stay qualified"
+                        let checked = match r.derived_exact(expression, property) {
+                            Ok(sysmlv2_parser::json::DerivedValue::Elements(es)) => es,
+                            other => panic!("{property}: {other:?}"),
+                        };
+                        assert_eq!(checked, many(&mut r, expression, property), "{property}");
+                        assert!(
+                            checked.contains(if property.ends_with("Membership") {
+                                &member
+                            } else {
+                                &result
+                            }),
+                            "{property}"
                         );
                     }
 
@@ -503,7 +513,7 @@ fn standard_library_referent_keeps_result_identity_type_and_qualified_family_sta
         }
         assert_eq!(
             r.derived_exact(expression, "ownedFeature"),
-            Err(sysmlv2_parser::json::PropertyError::Approximate)
+            Ok(sysmlv2_parser::json::DerivedValue::Elements(vec![result]))
         );
     }
 }

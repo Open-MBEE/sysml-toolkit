@@ -5,7 +5,7 @@ use std::collections::{HashMap, hash_map::Entry};
 
 fn charge(steps: &mut usize, amount: usize) -> Option<()> {
     *steps = steps.saturating_add(amount);
-    (*steps <= crate::eval::MAX_STEPS).then_some(())
+    (!super::structural_index::exhausted(*steps)).then_some(())
 }
 
 /// Missing shorthand ends are resolved from the ordered owning Memberships.

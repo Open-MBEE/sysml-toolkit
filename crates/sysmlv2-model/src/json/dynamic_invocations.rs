@@ -24,14 +24,14 @@ pub(super) enum Refusal {
 }
 fn charge(steps: &mut usize, n: usize) -> Result<(), Refusal> {
     *steps = steps.saturating_add(n);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(Refusal::WorkLimit)
     } else {
         Ok(())
     }
 }
 fn incomplete(steps: &usize) -> Refusal {
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Refusal::WorkLimit
     } else {
         Refusal::Incomplete
@@ -521,7 +521,9 @@ pub(super) fn prepare_with_workspace(
                     constructor_positional.extend(proposed);
                     Some(arguments.callee.0)
                 }
-                Err(_) if *steps > crate::eval::MAX_STEPS => return Err(Refusal::WorkLimit),
+                Err(_) if super::structural_index::exhausted(*steps) => {
+                    return Err(Refusal::WorkLimit);
+                }
                 Err(_) => {
                     unadmitted.insert(invocation);
                     continue;
@@ -547,7 +549,7 @@ pub(super) fn prepare_with_workspace(
             ) {
                 Some(target) => target,
                 None if b.graph_format == crate::model::GraphFormat::CanonicalV3
-                    && *steps <= crate::eval::MAX_STEPS =>
+                    && !super::structural_index::exhausted(*steps) =>
                 {
                     unadmitted.insert(invocation);
                     if let Some(result) = constructor_result {
@@ -1033,6 +1035,22 @@ mod tests {
         r.b.static_specialization_prefix(&HashMap::new(), true, Some(&mut 0))
             .unwrap()
     }
+    /// A proof that stops short is a work limit only where the reader
+    /// stops for the limit: for a caller with no budget it is incomplete
+    /// evidence.
+    #[test]
+    fn a_read_with_no_budget_stops_short_as_incomplete_past_the_step_limit() {
+        use crate::json::structural_index::{unmetered, with_step_limit};
+        with_step_limit(0, || {
+            assert!(matches!(incomplete(&1), Refusal::WorkLimit));
+            assert!(matches!(charge(&mut 0, 1), Err(Refusal::WorkLimit)));
+            unmetered(|steps| {
+                assert!(charge(steps, 1).is_ok());
+                assert!(matches!(incomplete(steps), Refusal::Incomplete));
+            });
+        });
+    }
+
     #[test]
     fn canonical_nested_signature_is_the_static_plans_to_pair() {
         // The callee typing and the argument's pairing are the static

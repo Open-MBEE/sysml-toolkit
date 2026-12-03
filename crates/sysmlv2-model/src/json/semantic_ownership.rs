@@ -119,7 +119,7 @@ pub(super) fn checked_relationship_carrier(
                 return prefix.effective_carrier(b, raw, relationship, steps);
             }
             *steps = steps.saturating_add(1);
-            if *steps > crate::eval::MAX_STEPS {
+            if super::structural_index::exhausted(*steps) {
                 return None;
             }
             raw.carrier(b, relationship)
@@ -149,12 +149,12 @@ impl SemanticOwnership {
             .saturating_add(self.additions.capacity().saturating_mul(2))
             .saturating_add(self.results.capacity());
         *steps = steps.saturating_add(work);
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return None;
         }
         for relationships in self.additions.values() {
             *steps = steps.saturating_add(relationships.len());
-            if *steps > crate::eval::MAX_STEPS {
+            if super::structural_index::exhausted(*steps) {
                 return None;
             }
         }
@@ -310,7 +310,7 @@ impl SemanticOwnership {
     ) -> Option<Option<usize>> {
         use super::structural_index::Carrier;
         *steps = steps.saturating_add(1);
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return None;
         }
         if !raw.ids_unique {

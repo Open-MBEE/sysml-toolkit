@@ -30,7 +30,7 @@ use super::{
     positional::{
         PlannedLibraryTypes, PlannedTypesWire, PositionalRedefinitions, PositionalRedefinitionsWire,
     },
-    structural_index::StoredStructure,
+    structural_index::{StoredStructure, is_unmetered, unmetered},
 };
 use crate::flat::ListsByRow;
 use crate::layered::IdSet;
@@ -90,9 +90,12 @@ struct RowFacts {
 }
 
 impl RowFacts {
-    /// The facts of `b`'s rows; `None` past the budget.
+    /// The facts of `b`'s rows; `None` past the budget. Inside an
+    /// [`unmetered`] read nothing is charged against a limit, the identity
+    /// check included.
     fn of(b: &mut Builder, steps: &mut usize) -> Option<(Self, Arc<StoredStructure>)> {
-        let ids_unique = b.literal_identities_unique(Some(&mut *steps))?;
+        let ids_steps = (!is_unmetered()).then_some(&mut *steps);
+        let ids_unique = b.literal_identities_unique(ids_steps)?;
         let raw = StoredStructure::for_query(b, steps)?;
         let typing = raw.typing(b, steps)?;
         let unlocalized = if raw.ids_unique {
@@ -395,13 +398,27 @@ impl Builder {
         if plans.rows != self.lib_boundary || self.names_library_sources(plans.rows) {
             return Some(None);
         }
-        let mut local = 0;
-        let steps = steps.unwrap_or(&mut local);
+        let extends = match steps {
+            Some(steps) => self.extends_library_rows(&plans, steps)?,
+            // A caller with no budget must be answered whatever the size of
+            // the model, and the facts are linear in its rows: they are read
+            // without the limit a budget stops at. An unmetered read ends
+            // early only on rows that cannot be scanned (a relationship index
+            // past them); planning every row is always right.
+            None => unmetered(|steps| self.extends_library_rows(&plans, steps)).unwrap_or(false),
+        };
+        Some(extends.then_some(plans))
+    }
+
+    /// Whether this build's rows leave the facts every row contributes to as
+    /// `plans` holds them and extend the library's frozen rows; `None` past
+    /// the budget.
+    fn extends_library_rows(&mut self, plans: &LibraryPlans, steps: &mut usize) -> Option<bool> {
         let (facts, raw) = RowFacts::of(self, steps)?;
-        if facts != plans.facts || !raw.extends_frozen_rows(self, plans.rows, steps)? {
-            return Some(None);
+        if facts != plans.facts {
+            return Some(false);
         }
-        Some(Some(plans))
+        raw.extends_frozen_rows(self, plans.rows, steps)
     }
 
     /// The inherited memberships of the library's scope `s` as the library's
@@ -774,6 +791,312 @@ mod tests {
             };
             assert!(Arc::ptr_eq(&first, &second));
         }
+    }
+
+    /// The facts every row contributes to are linear in a build's rows, so
+    /// on a large model reading them passes the step limit. A budgeted caller
+    /// is told its budget ran out. A caller with no budget is still answered,
+    /// and with the plans a model within the limit gets: its build extends the
+    /// library's plans.
+    #[test]
+    fn a_caller_with_no_budget_extends_the_plans_of_a_model_past_the_step_limit() {
+        use super::super::structural_index::with_step_limit;
+        for format in FORMATS {
+            let library = prepared_in(format, &[("lib.kerml", KERNEL)]);
+            let model = on(&library, &[("user.kerml", KERNEL_USER)]);
+            let mut r = ResolvedModel::build(&model);
+            let within = planned(&mut r);
+            assert!(within.extended, "{format:?}");
+            // What an unmetered read of the facts of this build's rows
+            // counts, from a build that has kept neither a structure nor its
+            // rows by id. A budgeted read counts the identity check as well;
+            // half of either is well short of both.
+            let cold = |r: &mut ResolvedModel| {
+                reset(&mut r.b);
+                r.b.stored_structure = None;
+                r.b.id_index = None;
+            };
+            cold(&mut r);
+            let facts = unmetered(|steps| {
+                RowFacts::of(&mut r.b, steps).expect("unmetered");
+                *steps
+            });
+            // Nothing an unmetered read counts is held to a limit: neither
+            // the structural readers' steps nor the identity check's, which
+            // a budgeted read charges to the evaluation budget.
+            cold(&mut r);
+            assert!(
+                unmetered(|steps| {
+                    *steps = crate::eval::MAX_STEPS;
+                    RowFacts::of(&mut r.b, steps).is_some()
+                }),
+                "{format:?}"
+            );
+            cold(&mut r);
+            assert!(RowFacts::of(&mut r.b, &mut { crate::eval::MAX_STEPS }).is_none());
+            with_step_limit(facts / 2, || {
+                cold(&mut r);
+                assert!(
+                    r.b.library_plans(Some(&mut 0)).is_none(),
+                    "{format:?}: a budgeted read stops at the limit"
+                );
+                assert!(r.b.library_plans_decided.is_none());
+                cold(&mut r);
+                let past = planned(&mut r);
+                assert!(past.extended, "{format:?}: extended past the limit");
+                if let Some(difference) = past.implied.difference(&within.implied) {
+                    panic!("{format:?}: implied plans differ: {difference}");
+                }
+                assert!(past.bases == within.bases, "{format:?}: direct bases");
+                assert!(
+                    past.positional.targets == within.positional.targets
+                        && past.positional.incomplete == within.positional.incomplete,
+                    "{format:?}: positional plans"
+                );
+            });
+        }
+    }
+
+    /// A build that does not extend a prepared library's plans plans every
+    /// row, and its planners read the scan and the typing projection
+    /// themselves. Past the step limit a caller with no budget gets the plans
+    /// a model within the limit gets.
+    #[test]
+    fn a_caller_with_no_budget_plans_every_row_of_a_model_past_the_step_limit() {
+        use super::super::structural_index::with_step_limit;
+        for format in FORMATS {
+            let mut model = Model::with_graph_format(format);
+            for (name, text) in [("lib.kerml", KERNEL), ("user.kerml", KERNEL_USER)] {
+                let parsed = model.add_source(name, text);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            }
+            let mut r = ResolvedModel::build(&model);
+            let cold = |r: &mut ResolvedModel| {
+                reset(&mut r.b);
+                r.b.stored_structure = None;
+                r.b.id_index = None;
+            };
+            let read = |r: &mut ResolvedModel, steps: &mut usize| {
+                let raw = StoredStructure::for_query(&mut r.b, steps)?;
+                raw.typing(&r.b, steps)
+            };
+            cold(&mut r);
+            let within = planned(&mut r);
+            assert!(!within.extended, "{format:?}");
+            // What the cheapest scan counts: one on a build that has its
+            // rows by id already. Below it no budgeted reader scans.
+            cold(&mut r);
+            r.b.ensure_ids();
+            let scan = unmetered(|steps| {
+                StoredStructure::for_query(&mut r.b, steps).expect("unmetered");
+                *steps
+            });
+            with_step_limit(scan - 1, || {
+                cold(&mut r);
+                r.b.ensure_ids();
+                assert!(read(&mut r, &mut 0).is_none(), "{format:?}");
+                cold(&mut r);
+                let past = planned(&mut r);
+                assert!(!past.extended, "{format:?}");
+                if let Some(difference) = past.implied.difference(&within.implied) {
+                    panic!("{format:?}: implied plans differ: {difference}");
+                }
+                assert!(past.bases == within.bases, "{format:?}: direct bases");
+                assert!(
+                    past.positional.targets == within.positional.targets
+                        && past.positional.incomplete == within.positional.incomplete,
+                    "{format:?}: positional plans"
+                );
+            });
+        }
+    }
+
+    /// On the canonical graph an owner whose imports bring in a feature has
+    /// the redefinitions those features carry proven before its own are
+    /// planned, each owner's proof on an allowance of its own. The proof
+    /// reads the scan and its membership projection, which are linear in
+    /// the rows: past the step limit a budgeted reader
+    /// is told its budget ran out, and a caller with no budget plans every
+    /// importing owner as it does within the limit.
+    #[test]
+    fn a_caller_with_no_budget_plans_importing_owners_past_the_step_limit() {
+        use super::super::structural_index::with_step_limit;
+        const LIB: &str =
+            "package L { feature shared; behavior B { in x; in y; } behavior Q { in u; } }";
+        // Owners whose imports are of namespaces that import nothing, and
+        // owners whose imports reach further (through another import, or
+        // recursively): the two are proven apart, and whichever proof comes
+        // first keeps the projection for the rest, so each has a model.
+        const DIRECT: &str = "package U {
+            behavior D :> L::B { public import L::*; in m; in n; }
+            behavior E :> D { private import L::Q::*; in o; in p; }
+            step s : D { private import L::*; in b1; in b2; }
+        }";
+        const REACHING: &str = "package U {
+            package M { public import L::*; feature own; }
+            behavior G :> L::B { public import M::*; in g1; in g2; }
+        }";
+        let models: [(&str, &[&str]); 2] = [
+            (DIRECT, &["U::D::m", "U::E::o", "U::s::b1"]),
+            (REACHING, &["U::G::g1", "U::G::g2"]),
+        ];
+        for (format, (user, parameters), extends) in FORMATS.into_iter().flat_map(|format| {
+            models
+                .into_iter()
+                .flat_map(move |model| [(format, model, false), (format, model, true)])
+        }) {
+            {
+                // Rows beside the owners, so that a scan counts far more
+                // than any one owner's proof does.
+                let padding: String = (0..400).map(|n| format!("feature pad{n};")).collect();
+                let user = &format!("{user} package Padding {{ {padding} }}");
+                let model = if extends {
+                    let library = prepared_in(format, &[("lib.kerml", LIB)]);
+                    on(&library, &[("user.kerml", user)])
+                } else {
+                    let mut model = Model::with_graph_format(format);
+                    for (name, text) in [("lib.kerml", LIB), ("user.kerml", user)] {
+                        let parsed = model.add_source(name, text);
+                        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                    }
+                    model
+                };
+                let label = format!("{format:?}, extends {extends}, {}", parameters[0]);
+                let mut r = ResolvedModel::build(&model);
+                let cold = |r: &mut ResolvedModel| {
+                    reset(&mut r.b);
+                    r.b.stored_structure = None;
+                    r.b.id_index = None;
+                };
+                cold(&mut r);
+                let within = planned(&mut r);
+                assert_eq!(within.extended, extends, "{label}");
+                // The legacy graph plans no owner whose imports reach
+                // further, at any size.
+                let plans = format == GraphFormat::CanonicalV3 || parameters[0] == "U::D::m";
+                assert_eq!(within.positional.incomplete.is_empty(), plans, "{label}");
+                for parameter in parameters.iter().filter(|_| plans) {
+                    let row = r.resolve_qualified(parameter).unwrap().0;
+                    assert!(
+                        within.positional.targets.contains_key(&row),
+                        "{label}: {parameter} redefines"
+                    );
+                }
+                // What the cheapest scan counts: one on a build that has its
+                // rows by id already. One step short of it is short of the
+                // scan and the projection together, and past any one
+                // owner's proof.
+                cold(&mut r);
+                r.b.ensure_ids();
+                let scan = unmetered(|steps| {
+                    StoredStructure::for_query(&mut r.b, steps).expect("unmetered");
+                    *steps
+                });
+                with_step_limit(scan - 1, || {
+                    cold(&mut r);
+                    r.b.ensure_ids();
+                    let budgeted = |r: &mut ResolvedModel, steps: &mut usize| {
+                        let raw = StoredStructure::for_query(&mut r.b, steps)?;
+                        raw.membership_domains(&r.b, steps)
+                    };
+                    assert!(budgeted(&mut r, &mut 0).is_none(), "{label}");
+                    cold(&mut r);
+                    let past = planned(&mut r);
+                    assert_eq!(past.extended, extends, "{label}");
+                    if let Some(difference) = past.implied.difference(&within.implied) {
+                        panic!("{label}: implied plans differ: {difference}");
+                    }
+                    assert!(past.bases == within.bases, "{label}: direct bases");
+                    assert!(
+                        past.positional.targets == within.positional.targets
+                            && past.positional.incomplete == within.positional.incomplete,
+                        "{label}: positional plans"
+                    );
+                });
+            }
+        }
+    }
+
+    /// A succession written with an end left out (`then a;`) is given that
+    /// end from the memberships beside it: a read of every source row and
+    /// of the membership and typing projections, all linear in the rows.
+    /// Past the step limit a budgeted reader is told its budget ran out; a
+    /// caller with no budget plans the ends a model within the limit gets,
+    /// whether its build plans every row or extends its library's plans.
+    #[test]
+    fn a_caller_with_no_budget_plans_succession_ends_past_the_step_limit() {
+        use super::super::structural_index::with_step_limit;
+        use super::super::succession_endpoints::endpoints;
+        const FLOW: &str = "action owner { action a; then a; action b; then b; }";
+        for format in FORMATS {
+            for extends in [false, true] {
+                let model = if extends {
+                    let library = prepared_in(format, &[("lib.kerml", KERNEL)]);
+                    on(&library, &[("flow.sysml", FLOW)])
+                } else {
+                    let mut model = Model::with_graph_format(format);
+                    let parsed = model.add_source("flow.sysml", FLOW);
+                    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                    model
+                };
+                let label = format!("{format:?}, extends {extends}");
+                let mut r = ResolvedModel::build(&model);
+                let cold = |r: &mut ResolvedModel| {
+                    reset(&mut r.b);
+                    r.b.stored_structure = None;
+                    r.b.id_index = None;
+                };
+                let ends = |plan: &SupportedImpliedSpecializations| {
+                    plan.required_of_kind("ReferenceSubsetting")
+                };
+                cold(&mut r);
+                let within = planned(&mut r);
+                assert_eq!(within.extended, extends, "{label}");
+                // Each of the two successions is given the end it leaves out.
+                assert_eq!(ends(&within.implied), 2, "{label}");
+                // What the cheapest scan counts: one on a build that has its
+                // rows by id already. Below it no budgeted reader scans.
+                cold(&mut r);
+                r.b.ensure_ids();
+                let scan = unmetered(|steps| {
+                    StoredStructure::for_query(&mut r.b, steps).expect("unmetered");
+                    *steps
+                });
+                // A build extending its library's plans reads its own rows'
+                // successions only, on a structure the decision to extend
+                // kept: a limit of one step is below what that read counts.
+                let limit = if extends { 1 } else { scan - 1 };
+                with_step_limit(limit, || {
+                    cold(&mut r);
+                    r.b.ensure_ids();
+                    assert!(endpoints(&mut r.b, &mut 0).is_none(), "{label}");
+                    cold(&mut r);
+                    let past = planned(&mut r);
+                    assert_eq!(past.extended, extends, "{label}");
+                    assert_eq!(ends(&past.implied), 2, "{label}: ends past the limit");
+                    if let Some(difference) = past.implied.difference(&within.implied) {
+                        panic!("{label}: implied plans differ: {difference}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// Rows that cannot be scanned (a relationship index past them) end an
+    /// unmetered read early: a caller with no budget is still answered, and
+    /// its build plans every row.
+    #[test]
+    fn a_caller_with_no_budget_plans_every_row_of_rows_that_cannot_be_scanned() {
+        let library = prepared(&[("lib.kerml", KERNEL)]);
+        let model = on(&library, &[("user.kerml", KERNEL_USER)]);
+        let mut r = ResolvedModel::build(&model);
+        let row = r.resolve_qualified("U::D").unwrap().0;
+        let out_of_range = r.b.elements.len();
+        r.b.elements[row].owned_relationships.push(out_of_range);
+        reset(&mut r.b);
+        r.b.stored_structure = None;
+        assert!(StoredStructure::for_query(&mut r.b, &mut 0).is_none());
+        assert_eq!(r.b.library_plans(None).map(|p| p.is_some()), Some(false));
     }
 
     /// A build of one graph format on a library prepared in the other

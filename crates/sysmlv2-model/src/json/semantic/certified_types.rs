@@ -103,6 +103,30 @@ pub fn conditional_property_capability(declaration: &str) -> Option<ConditionalP
         "Systems-Requirements-SatisfyRequirementUsage-satisfyingFeature" => {
             "Systems-Requirements-SatisfyRequirementUsage-satisfyingFeature"
         }
+        "Kernel-Behaviors-Step-parameter" => "Kernel-Behaviors-Step-parameter",
+        "Kernel-Behaviors-Behavior-step" => "Kernel-Behaviors-Behavior-step",
+        "Kernel-Interactions-Flow-flowEnd" => "Kernel-Interactions-Flow-flowEnd",
+        "Kernel-Metadata-MetadataFeature-metaclass" => "Kernel-Metadata-MetadataFeature-metaclass",
+        "Systems-Metadata-MetadataUsage-metadataDefinition" => {
+            "Systems-Metadata-MetadataUsage-metadataDefinition"
+        }
+        "Systems-Occurrences-OccurrenceUsage-individualDefinition" => {
+            "Systems-Occurrences-OccurrenceUsage-individualDefinition"
+        }
+        "Systems-Allocations-AllocationDefinition-allocation" => {
+            "Systems-Allocations-AllocationDefinition-allocation"
+        }
+        "Systems-Allocations-AllocationUsage-allocationDefinition" => {
+            "Systems-Allocations-AllocationUsage-allocationDefinition"
+        }
+        "Systems-Requirements-ConcernUsage-concernDefinition" => {
+            "Systems-Requirements-ConcernUsage-concernDefinition"
+        }
+        "Systems-Views-RenderingUsage-renderingDefinition" => {
+            "Systems-Views-RenderingUsage-renderingDefinition"
+        }
+        "Systems-Views-ViewDefinition-view" => "Systems-Views-ViewDefinition-view",
+        "Systems-Views-ViewUsage-viewDefinition" => "Systems-Views-ViewUsage-viewDefinition",
         _ => return None,
     };
     Some(ConditionalPropertyCapability {
@@ -126,6 +150,41 @@ fn member_structure_capability(declaration: &str) -> bool {
             | "Systems-Actions-AcceptActionUsage-payloadParameter"
             | "Systems-Requirements-SatisfyRequirementUsage-satisfyingFeature"
     ) || subject_parameter_capability(declaration)
+}
+/// The declarations that select, by kind, from one of the receiver's
+/// certified member lists: the list's declaration and the kind selected.
+/// A definition's or usage's `usage` and `directedUsage` are its features
+/// and directed features that are usages, `Behavior::step` the features
+/// that are steps (`deriveBehaviorStep`), `Flow::flowEnd` the connector
+/// ends that are flow ends, and a view or allocation definition's `view`
+/// or `allocation` the usages of that kind among its features.
+fn kind_selection(declaration: &str) -> Option<(&'static str, &'static str)> {
+    Some(match declaration {
+        "Systems-DefinitionAndUsage-Definition-usage"
+        | "Systems-DefinitionAndUsage-Usage-usage" => ("Core-Types-Type-feature", "Usage"),
+        "Systems-DefinitionAndUsage-Definition-directedUsage"
+        | "Systems-DefinitionAndUsage-Usage-directedUsage" => {
+            ("Core-Types-Type-directedFeature", "Usage")
+        }
+        "Kernel-Behaviors-Behavior-step" => ("Core-Types-Type-feature", "Step"),
+        "Kernel-Interactions-Flow-flowEnd" => {
+            ("Kernel-Connectors-Connector-connectorEnd", "FlowEnd")
+        }
+        "Systems-Views-ViewDefinition-view" => ("Core-Types-Type-feature", "ViewUsage"),
+        "Systems-Allocations-AllocationDefinition-allocation" => {
+            ("Core-Types-Type-feature", "AllocationUsage")
+        }
+        _ => return None,
+    })
+}
+/// `Step::parameter`, which redefines `Type::directedFeature`.
+const PARAMETER: &str = "Kernel-Behaviors-Step-parameter";
+/// The receivers `Step::parameter` is read on, as their certified directed
+/// features: the expressions (the calculation, constraint, requirement and
+/// case usages among them). The parameters of the other steps, and of
+/// behaviors, stay qualified.
+fn parameter_receiver(ty: &str) -> bool {
+    crate::metaclass::conforms(ty, "Expression")
 }
 fn subject_parameter_capability(declaration: &str) -> bool {
     matches!(
@@ -154,6 +213,45 @@ pub enum FeatureStructureIssue {
     ReferentMissing,
     /// A relationship row of the structure is not consistently owned.
     InvalidRelationship,
+}
+/// The lists derived from an element's owned relationships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OwnedList {
+    /// `Element::ownedElement`: `ownedRelationship.ownedRelatedElement`.
+    Elements,
+    /// `Namespace::ownedMembership`: the owned relationships that are
+    /// memberships.
+    Memberships,
+    /// `Namespace::ownedMember`: the member elements of the owned
+    /// memberships that are owning memberships.
+    Members,
+    /// `Type::ownedFeatureMembership`: the owned memberships that are
+    /// feature memberships.
+    FeatureMemberships,
+    /// `Type::ownedFeature`: the member features of the owned feature
+    /// memberships.
+    Features,
+}
+impl OwnedList {
+    /// The kind of owned relationship the list is read over.
+    fn row_kind(self) -> &'static str {
+        match self {
+            Self::Elements => "Relationship",
+            Self::Memberships => "Membership",
+            Self::Members => "OwningMembership",
+            Self::FeatureMemberships | Self::Features => "FeatureMembership",
+        }
+    }
+    pub(super) fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "ownedElement" => Self::Elements,
+            "ownedMembership" => Self::Memberships,
+            "ownedMember" => Self::Members,
+            "ownedFeatureMembership" => Self::FeatureMemberships,
+            "ownedFeature" => Self::Features,
+            _ => return None,
+        })
+    }
 }
 fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
     match (a, b) {
@@ -513,17 +611,15 @@ impl CheckedRow {
         // contract for unsupported subclasses. Type.input predates this domain
         // expansion and retains its existing typed qualification.
         if (effective.id.starts_with("Core-Types-Type-")
-            || matches!(
-                effective.id,
-                "Systems-DefinitionAndUsage-Definition-usage"
-                    | "Systems-DefinitionAndUsage-Definition-directedUsage"
-                    | "Systems-DefinitionAndUsage-Usage-usage"
-                    | "Systems-DefinitionAndUsage-Usage-directedUsage"
-            )
-            || member_structure_capability(effective.id))
+            || member_structure_capability(effective.id)
+            || effective.id == PARAMETER
+            || kind_selection(effective.id).is_some())
             && effective.id != "Core-Types-Type-input"
             && !crate::json::type_features::supported_root(r.element_type(e))
         {
+            return None;
+        }
+        if effective.id == PARAMETER && !parameter_receiver(r.element_type(e)) {
             return None;
         }
         if matches!(
@@ -533,16 +629,78 @@ impl CheckedRow {
         ) && (r.element_type(e) != "ConstructorExpression"
             || r.b.graph_format != crate::model::GraphFormat::CanonicalV3)
         {
-            // An expression's own result — written, or generated by the
-            // result family — is certified; the inherited one is not.
+            // Off a canonical constructor, the instantiated type stays
+            // qualified and the result is the expression's own (written,
+            // or generated by the result family) or the one it inherits.
             if effective.id == "Kernel-Functions-Expression-result"
                 && r.element_type(e) != "ConstructorExpression"
             {
+                // An expression that owns no result, of a kind whose result
+                // no family generates — a literal or null expression, or
+                // one written without a result — has the result it inherits.
+                // An operator or invocation expression owns its result by
+                // its grammar: where none is generated for it (the
+                // library's own), the read stays qualified.
+                let ty = r.element_type(e);
+                if ty != "FeatureReferenceExpression"
+                    && !crate::json::owned_results::generated_result_kind(ty)
+                    && !r.writes_owned_result(e)
+                {
+                    return Some(self.returned_parameter(r, e, requested, effective));
+                }
                 return Some(self.owned_result(r, e, requested, effective));
             }
             return None;
         }
         Some(self.read_known(r, e, requested, effective))
+    }
+    /// The result parameter of a function, or of an expression that owns
+    /// none: the first of the receiver's certified features that its owner
+    /// holds through a ReturnParameterMembership, inherited ones included
+    /// (`deriveFunctionResult` and `deriveExpressionResult` select it from
+    /// the feature memberships, which list the features in this order).
+    fn returned_parameter(
+        &mut self,
+        r: &mut ResolvedModel,
+        e: ElementRef,
+        requested: &semantic_catalog::PropertySpec,
+        effective: &semantic_catalog::PropertySpec,
+    ) -> Result<DerivedValue, PropertyError> {
+        if r.closure_policy()
+            != (ClosurePolicy::Closure {
+                include_implied: true,
+            })
+        {
+            return Err(PropertyError::Approximate);
+        }
+        r.make_deferred_implied();
+        let incomplete = if effective.id == "Kernel-Functions-Function-result" {
+            PropertyError::IncompleteFunctionResult
+        } else {
+            PropertyError::IncompleteTypeFeatures
+        };
+        self.ensure_features(r, e).map_err(incomplete)?;
+        let features = &self
+            .features
+            .get(&e.0)
+            .expect("complete current certificate")
+            .features;
+        self.steps = self.steps.saturating_add(features.len()).saturating_add(12);
+        if self.steps > crate::eval::MAX_STEPS {
+            return Err(incomplete(crate::json::TypeInputIssue::WorkLimit));
+        }
+        let result = features
+            .iter()
+            .copied()
+            .find(|f| {
+                r.b.elements[f.0]
+                    .owning_relationship
+                    .is_some_and(|m| is_a!(r.b.elements[m], "ReturnParameterMembership"))
+            })
+            .ok_or(PropertyError::MissingRequiredValue)?;
+        validate_references(r, effective, &[result])?;
+        validate_references(r, requested, &[result])?;
+        Ok(DerivedValue::Reference(Reference::Element(result)))
     }
     /// `Expression::result` where the expression owns its result: the
     /// generated one once the result family published it, else a written
@@ -627,36 +785,31 @@ impl CheckedRow {
             return Ok(DerivedValue::Reference(Reference::Element(selected)));
         }
         if effective.id == "Kernel-Functions-Function-result" {
-            if r.element_type(e) != "Function" {
-                return Err(PropertyError::IncompleteFunctionResult(
-                    crate::json::TypeInputIssue::UnsupportedConfiguration,
-                ));
-            }
-            self.ensure_features(r, e)
-                .map_err(PropertyError::IncompleteFunctionResult)?;
-            let features = &self
-                .features
-                .get(&e.0)
-                .expect("complete current certificate")
-                .features;
-            self.steps = self.steps.saturating_add(features.len()).saturating_add(12);
-            if self.steps > crate::eval::MAX_STEPS {
-                return Err(PropertyError::IncompleteFunctionResult(
-                    crate::json::TypeInputIssue::WorkLimit,
-                ));
-            }
-            let result = features
-                .iter()
-                .copied()
-                .find(|f| {
-                    r.b.elements[f.0]
-                        .owning_relationship
-                        .is_some_and(|m| is_a!(r.b.elements[m], "ReturnParameterMembership"))
-                })
-                .ok_or(PropertyError::MissingRequiredValue)?;
-            validate_references(r, effective, &[result])?;
-            validate_references(r, requested, &[result])?;
-            return Ok(DerivedValue::Reference(Reference::Element(result)));
+            // Every kind of function, the calculation, constraint and
+            // requirement definitions among them; a kind whose features
+            // are not certified refuses there.
+            return self.returned_parameter(r, e, requested, effective);
+        }
+        if effective.id == PARAMETER {
+            let value = self.read_features(r, e, "Core-Types-Type-directedFeature")?;
+            let handles = local_handles(&value);
+            validate_references(r, effective, &handles)?;
+            validate_references(r, requested, &handles)?;
+            return Ok(value);
+        }
+        if let Some((list, kind)) = kind_selection(effective.id) {
+            // These normative subsets filter the complete inherited sequence,
+            // never an owned-only inventory or a member's separate type proof.
+            let value = self.read_features(r, e, list)?;
+            let handles: Vec<_> = local_handles(&value)
+                .into_iter()
+                .filter(|&member| r.is_kind(member, kind))
+                .collect();
+            validate_references(r, effective, &handles)?;
+            validate_references(r, requested, &handles)?;
+            return Ok(DerivedValue::References(
+                handles.into_iter().map(Reference::Element).collect(),
+            ));
         }
         if effective.id == "Kernel-Expressions-InstantiationExpression-argument" {
             if r.element_type(e) == "ConstructorExpression"
@@ -716,37 +869,6 @@ impl CheckedRow {
             validate_references(r, requested, &refs)?;
             return Ok(DerivedValue::References(
                 refs.into_iter().map(Reference::Element).collect(),
-            ));
-        }
-        if matches!(
-            effective.id,
-            "Systems-DefinitionAndUsage-Definition-usage"
-                | "Systems-DefinitionAndUsage-Definition-directedUsage"
-                | "Systems-DefinitionAndUsage-Usage-usage"
-                | "Systems-DefinitionAndUsage-Usage-directedUsage"
-        ) {
-            let base = if effective.name == "usage" {
-                "Core-Types-Type-feature"
-            } else {
-                "Core-Types-Type-directedFeature"
-            };
-            // These normative subsets filter the complete inherited sequence,
-            // never an owned-only inventory or a member's separate type proof.
-            let DerivedValue::References(refs) = self.read_features(r, e, base)? else {
-                unreachable!("certified Type sequences contain local handles")
-            };
-            let handles: Vec<_> = refs
-                .into_iter()
-                .filter_map(|reference| match reference {
-                    Reference::Element(member) if r.is_kind(member, "Usage") => Some(member),
-                    Reference::Element(_) => None,
-                    _ => unreachable!("certified local handles"),
-                })
-                .collect();
-            validate_references(r, effective, &handles)?;
-            validate_references(r, requested, &handles)?;
-            return Ok(DerivedValue::References(
-                handles.into_iter().map(Reference::Element).collect(),
             ));
         }
         if effective.id == "Kernel-Connectors-Connector-connectorEnd" {
@@ -846,6 +968,39 @@ impl CheckedRow {
             }
             return Ok(value);
         }
+        if effective.id == "Systems-Occurrences-OccurrenceUsage-individualDefinition" {
+            // `deriveOccurrenceUsageIndividualDefinition`: the first of the
+            // occurrence definitions that is an OccurrenceDefinition with
+            // `isIndividual`, if any. The occurrence definitions are read
+            // as the receiver's own kind declares them, so a usage whose
+            // occurrence definitions are refused has no answer here either.
+            let base = self
+                .read(r, e, "occurrenceDefinition")
+                .unwrap_or(Err(PropertyError::Approximate))?;
+            let DerivedValue::References(base) = base else {
+                return Err(PropertyError::Approximate);
+            };
+            self.charge(base.len().saturating_add(1))?;
+            let refs: Vec<ElementRef> = base
+                .iter()
+                .filter_map(Reference::element)
+                .filter(|definition| {
+                    r.is_kind(*definition, "OccurrenceDefinition")
+                        && r.b.elements[definition.0]
+                            .props
+                            .get("isIndividual")
+                            .and_then(|atom| atom.as_bool())
+                            == Some(true)
+                })
+                .take(1)
+                .collect();
+            validate_references(r, effective, &refs)?;
+            validate_references(r, requested, &refs)?;
+            return Ok(shaped(
+                refs.into_iter().map(Reference::Element).collect(),
+                requested,
+            ));
+        }
         self.ensure_type_report(r, e)?;
         let report = self.cached.get(&e.0).expect("established current report");
         let refs: Result<&[ElementRef], FeatureTypeIssue> = match effective.id {
@@ -858,7 +1013,13 @@ impl CheckedRow {
             | "Systems-Ports-PortUsage-portDefinition"
             | "Systems-Connections-ConnectionUsage-connectionDefinition"
             | "Systems-Interfaces-InterfaceUsage-interfaceDefinition"
-            | "Systems-Requirements-RequirementUsage-requirementDefinition" => {
+            | "Systems-Requirements-RequirementUsage-requirementDefinition"
+            | "Systems-Requirements-ConcernUsage-concernDefinition"
+            | "Systems-Views-RenderingUsage-renderingDefinition"
+            | "Systems-Views-ViewUsage-viewDefinition"
+            | "Systems-Allocations-AllocationUsage-allocationDefinition"
+            | "Systems-Metadata-MetadataUsage-metadataDefinition"
+            | "Kernel-Metadata-MetadataFeature-metaclass" => {
                 report.types.as_ref().map(Vec::as_slice).map_err(|e| *e)
             }
             "Kernel-Behaviors-Step-behavior" => {
@@ -890,22 +1051,37 @@ impl CheckedRow {
         // Item, Part and Requirement definitions subset the complete type
         // collection; the other Usage declarations (a port's, a connection's
         // and an interface's among them) redefine it and must validate
-        // every type.
+        // every type. A declaration that redefines one of the subsets has
+        // that subset's value, every one of which must be of its own kind:
+        // a concern's definition is its requirement definition, a view's
+        // or a rendering's its part definition, a metadata usage's its
+        // item definition.
         let subset_kind = match effective.id {
-            "Systems-Items-ItemUsage-itemDefinition" => Some("Structure"),
-            "Systems-Parts-PartUsage-partDefinition" => Some("PartDefinition"),
-            "Systems-Requirements-RequirementUsage-requirementDefinition" => {
+            "Systems-Items-ItemUsage-itemDefinition"
+            | "Systems-Metadata-MetadataUsage-metadataDefinition" => Some("Structure"),
+            "Systems-Parts-PartUsage-partDefinition"
+            | "Systems-Views-RenderingUsage-renderingDefinition"
+            | "Systems-Views-ViewUsage-viewDefinition" => Some("PartDefinition"),
+            "Systems-Requirements-RequirementUsage-requirementDefinition"
+            | "Systems-Requirements-ConcernUsage-concernDefinition" => {
                 Some("RequirementDefinition")
             }
+            // `deriveMetadataFeatureMetaclass`: the types that are
+            // metaclasses, of which the first is taken below.
+            "Kernel-Metadata-MetadataFeature-metaclass" => Some("Metaclass"),
             _ => None,
         };
-        let refs: Vec<_> = refs
+        let mut refs: Vec<_> = refs
             .iter()
             .copied()
             .filter(|e| {
                 subset_kind.is_none_or(|kind| crate::metaclass::conforms(r.element_type(*e), kind))
             })
             .collect();
+        if effective.id == "Kernel-Metadata-MetadataFeature-metaclass" {
+            // The first metaclass among the types, if any.
+            refs.truncate(1);
+        }
         if (effective.upper == Some(1) || requested.upper == Some(1)) && refs.len() > 1 {
             return Err(PropertyError::InvalidValue(
                 "multiple values for a single-valued redefinition".into(),
@@ -1006,6 +1182,48 @@ impl CheckedRow {
             out.push(ElementRef(relationship));
         }
         Ok(out)
+    }
+    /// One of the lists KerML derives from `owner`'s owned relationships,
+    /// read over the rows [`Self::checked_owned_relationships`] certifies,
+    /// in their order.
+    pub(super) fn owned_list(
+        &mut self,
+        r: &mut ResolvedModel,
+        owner: ElementRef,
+        list: OwnedList,
+    ) -> Result<DerivedValue, PropertyError> {
+        let rows = self.checked_owned_relationships(r, owner)?;
+        let selected: Vec<ElementRef> = rows
+            .into_iter()
+            .filter(|&row| r.is_kind(row, list.row_kind()))
+            .collect();
+        if matches!(list, OwnedList::Memberships | OwnedList::FeatureMemberships) {
+            return Ok(DerivedValue::Elements(selected));
+        }
+        // The elements the selected relationships own, each checked to be
+        // owned through the relationship it is listed under.
+        let mut owned = Vec::new();
+        for relationship in selected {
+            let children = r.b.elements[relationship.0].children.clone();
+            self.steps = self.steps.saturating_add(children.len().saturating_add(1));
+            if self.steps > crate::eval::MAX_STEPS {
+                return Err(PropertyError::Approximate);
+            }
+            for &child in children.iter() {
+                if r.b
+                    .elements
+                    .get(child)
+                    .and_then(|row| row.owning_relationship)
+                    != Some(relationship.0)
+                {
+                    return Err(PropertyError::InvalidValue(
+                        "inconsistent owned related element".into(),
+                    ));
+                }
+                owned.push(ElementRef(child));
+            }
+        }
+        Ok(DerivedValue::Elements(owned))
     }
     /// `Connector::relatedFeature` by end position: the feature each
     /// certified end references through its owned ReferenceSubsetting, or

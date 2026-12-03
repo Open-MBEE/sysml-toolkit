@@ -121,7 +121,7 @@ fn reference_binding_is_an_owned_binary_connector_over_stored_identities() {
             assert_eq!(many(&mut r, expression, "ownedFeature"), vec![result]);
             assert_eq!(
                 r.derived_exact(expression, "ownedFeature"),
-                Err(sysmlv2_parser::json::PropertyError::Approximate)
+                Ok(sysmlv2_parser::json::DerivedValue::Elements(vec![result]))
             );
         }
     }

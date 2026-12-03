@@ -33,7 +33,7 @@ pub(super) fn generated_result_kind(ty: &str) -> bool {
 
 fn charge(steps: &mut usize, amount: usize) -> Option<()> {
     *steps = steps.saturating_add(amount);
-    (*steps <= crate::eval::MAX_STEPS).then_some(())
+    (!super::structural_index::exhausted(*steps)).then_some(())
 }
 
 /// What a generated result is beside its membership and feature.
@@ -136,7 +136,7 @@ pub(super) fn plan_expression_results(
             } else {
                 None
             };
-            if *steps > crate::eval::MAX_STEPS {
+            if super::structural_index::exhausted(*steps) {
                 return None;
             }
             let shape = match target {
@@ -175,7 +175,7 @@ pub(super) fn plan_expression_results(
             continue;
         }
         let Some(referent) = reference_referent(b, &raw, expression, steps) else {
-            if *steps > crate::eval::MAX_STEPS {
+            if super::structural_index::exhausted(*steps) {
                 return None;
             }
             continue;
@@ -265,7 +265,7 @@ pub(super) fn plan_expression_results(
                 binding_ids,
             },
         });
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return None;
         }
     }

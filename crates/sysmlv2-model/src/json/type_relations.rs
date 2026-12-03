@@ -650,7 +650,7 @@ pub(super) const COMPOSITE_ROLES: [&str; 5] = [
 
 fn charge(steps: &mut usize, amount: usize) -> Option<()> {
     *steps = steps.saturating_add(amount);
-    (*steps <= crate::eval::MAX_STEPS).then_some(())
+    (!super::structural_index::exhausted(*steps)).then_some(())
 }
 
 impl TypeRelations {
@@ -2170,7 +2170,7 @@ impl TypeRelations {
                 }
             }
         }
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             self.bases.remove(&specific);
             return None;
         }
@@ -2416,18 +2416,22 @@ impl Builder {
             return Some(std::sync::Arc::new(result));
         }
         // With chainings the loop below charges the pass, a row at a time.
-        let mut local = 0;
-        let raw = super::structural_index::StoredStructure::for_query(
-            self,
-            steps.as_deref_mut().unwrap_or(&mut local),
-        );
+        let mut local;
+        let raw = match steps.as_deref_mut() {
+            Some(steps) => super::structural_index::StoredStructure::for_query(self, steps),
+            // The scan is linear in the rows: a caller with no budget reads
+            // it whatever the model's size.
+            None => super::structural_index::unmetered(|steps| {
+                super::structural_index::StoredStructure::for_query(self, steps)
+            }),
+        };
         let Some(raw) = raw else {
             if steps.is_some() {
                 return None;
             }
-            // The legacy unbounded planner must not panic when its bounded
-            // identity reader cannot certify an unusually large/malformed graph.
-            // Preserve qualification for every potentially affected Feature.
+            // The unbounded planner must not panic when the rows cannot be
+            // scanned (a malformed graph). Preserve qualification for every
+            // potentially affected Feature.
             for feature in start..boundary {
                 if is_a!(self.elements[feature], "Feature") {
                     result.incomplete.insert(feature);
@@ -2789,6 +2793,37 @@ mod tests {
         );
     }
 
+    /// Past the step limit a budgeted query is told nothing; a query for a
+    /// caller with no budget is answered as one within the limit is, and
+    /// what it found is kept.
+    #[test]
+    fn an_unmetered_query_past_the_step_limit_is_answered_and_kept() {
+        use crate::json::structural_index::{unmetered, with_step_limit};
+        let mut r = fixture("class A; class B specializes A { feature f; }");
+        let a = r.resolve_qualified("A").unwrap().0;
+        let b = r.resolve_qualified("B").unwrap().0;
+        let f = r.resolve_qualified("B::f").unwrap().0;
+        with_step_limit(0, || {
+            let mut proof = TypeRelations::default();
+            assert_eq!(
+                proof.specializes(&mut r.b, b, a, &mut 0),
+                RelationFact::Unknown
+            );
+            assert_eq!(
+                unmetered(|steps| proof.specializes(&mut r.b, b, a, steps)),
+                RelationFact::Yes
+            );
+            assert!(proof.bases.get(&b).is_some_and(|bases| bases.complete));
+            assert_eq!(proof.owning_type(&mut r.b, f, &mut 0), None);
+            assert!(!proof.evidence.owners.contains_key(&f));
+            assert_eq!(
+                unmetered(|steps| proof.owning_type(&mut r.b, f, steps)),
+                Some(Some(b))
+            );
+            assert_eq!(proof.evidence.owners.get(&f), Some(&Some(Some(b))));
+        });
+    }
+
     #[test]
     fn budget_exhaustion_does_not_poison_a_later_query() {
         let mut r = fixture("class A; class B specializes A;");
@@ -2856,7 +2891,7 @@ impl FeaturingEvidence {
             return owner;
         }
         let result = self.inspect_owner(b, feature, steps);
-        if *steps <= crate::eval::MAX_STEPS {
+        if !super::structural_index::exhausted(*steps) {
             self.owners.insert(feature, result);
         }
         result

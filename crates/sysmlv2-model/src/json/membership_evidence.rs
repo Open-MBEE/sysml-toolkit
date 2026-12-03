@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 fn charge(steps: &mut usize, amount: usize) -> Option<()> {
     *steps = steps.saturating_add(amount);
-    (*steps <= crate::eval::MAX_STEPS).then_some(())
+    (!super::structural_index::exhausted(*steps)).then_some(())
 }
 
 /// A reciprocal owned or unowned Membership endpoint from the shared semantic
@@ -31,7 +31,7 @@ pub(super) fn member(
         }
         let before = *steps;
         let answer = member_uncached(b, raw, owner, membership, steps);
-        if *steps <= crate::eval::MAX_STEPS {
+        if !super::structural_index::exhausted(*steps) {
             raw.keep_member_answer(owner, membership, answer, *steps - before);
         }
         return answer;
@@ -427,6 +427,30 @@ mod tests {
         assert_eq!(member(&r.b, &raw, function, membership, &mut 0), None);
         let fresh = StoredStructure::for_query(&mut r.b, &mut 0).unwrap();
         assert_eq!(member(&r.b, &fresh, function, membership, &mut 0), None);
+    }
+
+    /// Past the step limit a budgeted read gets no answer and none is kept
+    /// for it; a read for a caller with no budget is answered, and the
+    /// answer is kept as one made within the limit is.
+    #[test]
+    fn an_unmetered_read_past_the_step_limit_is_answered_and_its_answer_kept() {
+        use crate::json::structural_index::{unmetered, with_step_limit};
+        let (mut r, _, function, _) = fixture();
+        let x = r.resolve_qualified("F::x").unwrap().0;
+        let membership = r.b.elements[x].owning_relationship.unwrap();
+        let raw = StoredStructure::for_query(&mut r.b, &mut 0).unwrap();
+        with_step_limit(0, || {
+            assert_eq!(member(&r.b, &raw, function, membership, &mut 0), None);
+            assert!(raw.member_answer(function, membership).is_none());
+            assert_eq!(
+                unmetered(|steps| member(&r.b, &raw, function, membership, steps)),
+                Some(x)
+            );
+            assert!(
+                raw.member_answer(function, membership)
+                    .is_some_and(|(answer, _)| answer == Some(x))
+            );
+        });
     }
 
     #[test]

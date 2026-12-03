@@ -82,9 +82,14 @@ fn individual_predicate_does_not_turn_missing_inverse_type_into_exact_null() {
         derives("OccurrenceUsage", "individualDefinition"),
         Derives::Passthrough
     );
+    // The checked read selects from the occurrence definitions, which ride
+    // on the complete type report this library-less model cannot establish:
+    // the refusal names the missing families, never an exact null.
     assert_eq!(
         r.derived_exact(x, "individualDefinition"),
-        Err(PropertyError::Approximate)
+        Err(PropertyError::IncompleteTypeProjection(
+            crate::json::FeatureTypeIssue::MissingRequiredFamilies
+        ))
     );
 }
 #[test]

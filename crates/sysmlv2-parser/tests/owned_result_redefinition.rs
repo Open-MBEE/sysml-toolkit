@@ -54,7 +54,13 @@ fn generated_result_redefines_the_actual_canonical_return_without_promoting_the_
             properties["owningRelatedElement"]["@id"],
             r.element_id(result).to_string()
         );
-        assert!(r.property(expression, "ownedFeature").is_err());
+        assert!(
+            r.property(expression, "ownedFeature")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!({"@id": r.element_id(result).to_string()}))
+        );
         let identity = (result, edge, r.element_id(result), r.element_id(edge));
         if let Some(previous) = previous {
             assert_eq!(identity, previous);

@@ -50,7 +50,7 @@ pub struct ConstructorBindingReport {
 use ConstructorBindingIssue::*;
 fn charge(steps: &mut usize, n: usize) -> Result<(), ConstructorBindingIssue> {
     *steps = steps.saturating_add(n);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(WorkLimit)
     } else {
         Ok(())

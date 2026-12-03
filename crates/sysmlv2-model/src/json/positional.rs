@@ -2106,9 +2106,9 @@ impl Builder {
             {
                 return Some(imports);
             }
+            let raw = self.import_proof_structure(steps)?;
             let mut local_steps = 0;
             let steps = steps.as_deref_mut().unwrap_or(&mut local_steps);
-            let raw = super::structural_index::StoredStructure::for_query(self, steps)?;
             let required = self.positional_import_source_dependencies(
                 &raw,
                 &imports,
@@ -2128,7 +2128,9 @@ impl Builder {
             return Some(imports);
         }
         // Even an otherwise unbounded publication must not make the checked
-        // import traversal unbounded. Bounded callers retain their allowance.
+        // import traversal unbounded: each owner's traversal keeps an
+        // allowance of its own, apart from the structure it reads (see
+        // [`Self::import_proof_structure`]). Bounded callers retain theirs.
         if self
             .elem_scope
             .get(&owner)
@@ -2136,9 +2138,9 @@ impl Builder {
         {
             return None;
         }
+        let raw = self.import_proof_structure(steps)?;
         let mut local_steps = 0;
         let steps = steps.as_deref_mut().unwrap_or(&mut local_steps);
-        let raw = super::structural_index::StoredStructure::for_query(self, steps)?;
         if !raw.ids_unique || raw.annotations_incomplete || self.metadata_associations_incomplete {
             return None;
         }
@@ -2181,6 +2183,29 @@ impl Builder {
             prerequisites.insert(owner, required);
         }
         Some(imports)
+    }
+
+    /// The structure an owner's import proof reads. A budgeted caller is
+    /// charged for it. For a caller with no budget the scan and its
+    /// membership projection are made unmetered and kept, so that each
+    /// owner's proof counts its own traversal alone: they are linear in
+    /// the rows, and charged to an owner's allowance they would refuse
+    /// every importing owner of a model past a fixed size, each after
+    /// reading up to the limit again.
+    fn import_proof_structure(
+        &mut self,
+        steps: &mut Option<&mut usize>,
+    ) -> Option<Arc<super::structural_index::StoredStructure>> {
+        use super::structural_index::{StoredStructure, unmetered};
+        match steps.as_deref_mut() {
+            Some(steps) => StoredStructure::for_query(self, steps),
+            None => unmetered(|scan| {
+                let raw = StoredStructure::for_query(self, scan)?;
+                // What the projection refuses is the proof's to refuse.
+                let _ = raw.membership_domains(self, scan);
+                Some(raw)
+            }),
+        }
     }
 
     /// Prove imported Redefinition sources and their planning dependencies.

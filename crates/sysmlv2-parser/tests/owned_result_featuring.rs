@@ -81,7 +81,12 @@ fn result_and_binding_end_featuring_are_real_local_relationships_with_stable_sou
                 .into_iter()
                 .any(|e| r.element_type(e) == "TypeFeaturing")
         );
-        assert!(r.property(expr, "ownedFeature").is_err());
+        // The owned features are read from the owned relationships, the
+        // generated result among them.
+        assert_eq!(
+            r.property(expr, "ownedFeature").unwrap(),
+            serde_json::json!([{"@id": r.element_id(result).to_string()}])
+        );
         if let Some(old) = &expected {
             assert_eq!(&ids, old);
         } else {

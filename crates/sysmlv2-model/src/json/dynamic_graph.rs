@@ -269,7 +269,7 @@ impl Builder {
         produced_prefix: Option<Arc<super::semantic_batch::StaticPrefix>>,
     ) -> Result<Option<Plan>, Refusal> {
         *steps = steps.saturating_add(self.explicit_len());
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return Err(Refusal::WorkLimit);
         }
         if !self.authored_rows().map(|i| &self.elements[i]).any(|e| {
@@ -284,13 +284,20 @@ impl Builder {
             for part in parts {
                 *steps = steps.saturating_add(part.len());
             }
-            if *steps > crate::eval::MAX_STEPS {
+            if super::structural_index::exhausted(*steps) {
                 return Err(Refusal::WorkLimit);
             }
         }
+        // The names a caller supplied are its own input, not the model's
+        // rows: their text stays held to the limit for every caller, on a
+        // count of its own, so that a large model's rows do not turn one
+        // supplied name into a refusal.
+        let mut name_text = 0usize;
         for name in self.external_implied_names.keys() {
-            *steps = steps.saturating_add(name.len().saturating_add(1));
-            if *steps > crate::eval::MAX_STEPS {
+            let text = name.len().saturating_add(1);
+            *steps = steps.saturating_add(text);
+            name_text = name_text.saturating_add(text);
+            if name_text > crate::eval::MAX_STEPS {
                 return Err(Refusal::WorkLimit);
             }
         }
@@ -347,7 +354,7 @@ pub(super) fn stage_dynamic_rows(
     let mut rows = Vec::new();
     for edge in &plan.tail {
         *steps = steps.saturating_add(16);
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return Err(Refusal::WorkLimit);
         }
         if !b.is_authored(edge.owner) || b.elements[edge.owner].id != edge.owner_id {
@@ -691,12 +698,12 @@ pub(super) fn stage_dynamic_adjacency(
     // The plan's own rows are charged: the frozen table under them is the
     // prepared library's, shared.
     *steps = steps.saturating_add(plan.specializations.local_capacity());
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         return Err(Refusal::WorkLimit);
     }
     for (_, targets) in plan.specializations.local_iter() {
         *steps = steps.saturating_add(targets.len());
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return Err(Refusal::WorkLimit);
         }
     }

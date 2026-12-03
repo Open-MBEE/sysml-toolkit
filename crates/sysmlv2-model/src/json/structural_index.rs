@@ -172,7 +172,98 @@ impl ImportDomains {
 
 fn charge(steps: &mut usize, amount: usize) -> Option<()> {
     *steps = steps.saturating_add(amount);
-    (*steps <= crate::eval::MAX_STEPS).then_some(())
+    (!exhausted(*steps)).then_some(())
+}
+
+/// Whether a reader that has counted `steps` stops for the step limit: past
+/// the limit, outside an [`unmetered`] read. The readers a caller with no
+/// budget is known to read through ask this instead of comparing against
+/// the limit themselves, so that the caller's scope decides for them. A
+/// check that no such caller reaches still compares against the limit, also
+/// in a module whose other checks ask this.
+pub(super) fn exhausted(steps: usize) -> bool {
+    // The flag is read only once the count is past the limit, so a metered
+    // read pays nothing for it.
+    steps > step_limit() && !UNMETERED.get()
+}
+
+thread_local! {
+    /// Whether this thread's structural readers count their work without
+    /// stopping at the step limit (see [`unmetered`]).
+    static UNMETERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(not(test))]
+const fn step_limit() -> usize {
+    crate::eval::MAX_STEPS
+}
+
+#[cfg(test)]
+thread_local! {
+    static STEP_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(crate::eval::MAX_STEPS) };
+}
+
+#[cfg(test)]
+fn step_limit() -> usize {
+    STEP_LIMIT.get()
+}
+
+/// Run `read` with the structural readers of this thread stopping at `limit`
+/// steps instead of the evaluation budget, so a test reaches the limit on a
+/// model of a few rows.
+#[cfg(test)]
+pub(super) fn with_step_limit<T>(limit: usize, read: impl FnOnce() -> T) -> T {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STEP_LIMIT.set(self.0);
+        }
+    }
+    let _restore = Restore(STEP_LIMIT.replace(limit));
+    read()
+}
+
+/// Run `read` for a caller that has no step budget: the structural readers it
+/// calls on this thread, and the readers that ask [`exhausted`], count their
+/// work on the counter it is handed, as a budgeted read does, and never stop
+/// for it. Work that any other reader charges to a budget is the caller's to
+/// leave uncharged (see [`is_unmetered`]).
+///
+/// The scan and the projections are linear in the rows of the model, so a
+/// budget meant to bound one query's proof would otherwise refuse every model
+/// past a fixed size. A caller that must answer (the planners' unbounded
+/// entry) reads through this; a budgeted caller keeps its own counter and its
+/// limit. What the read builds is kept as any structure is, so a budgeted
+/// reader after it shares the structure at the kept structure's charge.
+///
+/// The frozen rows' own projections are made on first use and kept for
+/// every build on those rows; one first made inside this read is unmetered
+/// as well. That matters only for frozen rows whose projection alone passes
+/// the limit, where whether a build extends them follows which read came
+/// first; the plans are right either way.
+pub(super) fn unmetered<T>(read: impl FnOnce(&mut usize) -> T) -> T {
+    let _unmetered = Unmetered::enter();
+    read(&mut 0)
+}
+
+/// An [`unmetered`] read held open: for a caller with no budget whose reads
+/// are several, each on a counter of its own, and do not fit one closure.
+/// The readers of this thread are unmetered until the value is dropped.
+pub(super) struct Unmetered(bool);
+impl Unmetered {
+    pub(super) fn enter() -> Self {
+        Self(UNMETERED.replace(true))
+    }
+}
+impl Drop for Unmetered {
+    fn drop(&mut self) {
+        UNMETERED.set(self.0);
+    }
+}
+
+/// Whether the caller is inside an [`unmetered`] read.
+pub(super) fn is_unmetered() -> bool {
+    UNMETERED.get()
 }
 /// First establish the unique annotating source independently of the target.
 /// A certified nonmetadata source cannot contribute semantic metadata, even
@@ -2115,6 +2206,47 @@ mod tests {
         );
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         ResolvedModel::build(&model)
+    }
+
+    /// The scan is linear in the rows, so a budgeted read of a large model
+    /// stops at the step limit. A read for a caller with no budget counts
+    /// the same work and finishes; the limit holds again once it returns, and
+    /// a budgeted reader then shares the structure it kept.
+    #[test]
+    fn an_unmetered_read_scans_past_the_step_limit() {
+        // A build that has kept neither a structure nor its rows by id.
+        fn cold(r: &mut ResolvedModel) {
+            r.b.stored_structure = None;
+            r.b.id_index = None;
+        }
+        let mut r = fixture();
+        cold(&mut r);
+        let mut whole = 0;
+        StoredStructure::for_query(&mut r.b, &mut whole).unwrap();
+        assert!(whole > 1);
+        with_step_limit(whole - 1, || {
+            cold(&mut r);
+            assert!(StoredStructure::for_query(&mut r.b, &mut 0).is_none());
+            let (raw, counted) = unmetered(|steps| {
+                // A read inside another is unmetered as well, and leaves the
+                // outer one unmetered when it returns.
+                assert!(unmetered(|inner| charge(inner, usize::MAX)).is_some());
+                (StoredStructure::for_query(&mut r.b, steps), *steps)
+            });
+            let raw = raw.expect("an unmetered scan finishes");
+            assert_eq!(counted, whole, "the same work is counted");
+            let mut shared = 0;
+            let again = StoredStructure::for_query(&mut r.b, &mut shared).unwrap();
+            assert!(Arc::ptr_eq(&raw, &again));
+            assert_eq!(shared, 1);
+            cold(&mut r);
+            assert!(
+                StoredStructure::for_query(&mut r.b, &mut 0).is_none(),
+                "the limit holds again after the unmetered read"
+            );
+        });
+        cold(&mut r);
+        assert!(StoredStructure::for_query(&mut r.b, &mut 0).is_some());
     }
 
     #[test]

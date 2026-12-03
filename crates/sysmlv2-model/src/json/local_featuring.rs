@@ -21,7 +21,7 @@ pub(super) struct Plan {
 }
 fn charge(steps: &mut usize, n: usize) -> Result<(), Refusal> {
     *steps = steps.saturating_add(n);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(Refusal::WorkLimit)
     } else {
         Ok(())

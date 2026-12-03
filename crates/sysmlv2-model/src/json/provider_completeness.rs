@@ -118,7 +118,7 @@ impl ProviderCompleteness {
         *steps = steps
             .saturating_add(self.known.capacity())
             .saturating_add(self.active.capacity());
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return false;
         }
         if !self.recursive.clear(steps) {
@@ -157,7 +157,7 @@ impl ProviderCompleteness {
             .is_some_and(|index| index.is_current(b))
         {
             *steps = steps.saturating_add(1);
-            return *steps <= crate::eval::MAX_STEPS;
+            return !super::structural_index::exhausted(*steps);
         }
         // No scope result survives an identity/ownership/annotation mutation.
         // Failed publication leaves no partial absence certificate to reuse.
@@ -189,7 +189,7 @@ impl ProviderCompleteness {
         steps: &mut usize,
     ) -> bool {
         *steps = steps.saturating_add(1);
-        if depth > super::MAX_RESOLUTION_DEPTH || *steps > crate::eval::MAX_STEPS {
+        if depth > super::MAX_RESOLUTION_DEPTH || super::structural_index::exhausted(*steps) {
             return false;
         }
         if let Some(&complete) = self.known.get(&(scope, depth)) {
@@ -272,7 +272,7 @@ impl ProviderCompleteness {
             .saturating_add(context.aliases.len())
             .saturating_add(context.bases.len())
             .saturating_add(context.implied_bases.len());
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return None;
         }
         // Filters need a richer proof. No inference is preferable to
@@ -430,7 +430,7 @@ impl ProviderCompleteness {
                 .len()
                 .saturating_mul(dependencies.len().max(1).ilog2() as usize + 2),
         );
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return None;
         }
         dependencies.sort_unstable();
@@ -522,7 +522,7 @@ fn chain_last_link_scope(
 fn bounded_base_scopes(b: &mut Builder, scope: usize, steps: &mut usize) -> Option<Vec<usize>> {
     if let Some((cached, _)) = &b.base_cache[scope] {
         *steps = steps.saturating_add(cached.len());
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return None;
         }
         return bounded_dynamic_base_scopes(b, scope, cached.clone(), steps);
@@ -541,7 +541,7 @@ fn bounded_base_scopes(b: &mut Builder, scope: usize, steps: &mut usize) -> Opti
     let owner = context.owner?;
     let bases = b.semantic_inheritance_bases(owner, b.semantic_ready, steps)?;
     *steps = steps.saturating_add(bases.len());
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         return None;
     }
     let scopes = bases
@@ -603,12 +603,12 @@ fn charge_provenance(b: &Builder, steps: &mut usize) -> bool {
         .saturating_add(b.used_imports.capacity())
         .saturating_add(b.current_misses.len())
         .saturating_add(b.root_misses.capacity());
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         return false;
     }
     for text in b.current_misses.iter().chain(b.root_misses.iter()) {
         *steps = steps.saturating_add(text.len());
-        if *steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(*steps) {
             return false;
         }
     }

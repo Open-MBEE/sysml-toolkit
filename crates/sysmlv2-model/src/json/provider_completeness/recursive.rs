@@ -21,7 +21,7 @@ pub(super) struct Proof {
 }
 fn charge(steps: &mut usize, n: usize) -> Option<()> {
     *steps = steps.saturating_add(n);
-    (*steps <= crate::eval::MAX_STEPS).then_some(())
+    (!crate::json::structural_index::exhausted(*steps)).then_some(())
 }
 impl Proof {
     pub(super) fn charge_roots_drop(&self, steps: &mut usize) -> Option<()> {

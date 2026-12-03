@@ -352,7 +352,7 @@ impl Reachability {
 pub(super) fn charge(steps: &mut Option<&mut usize>, amount: usize) -> Option<()> {
     if let Some(steps) = steps {
         **steps = steps.saturating_add(amount);
-        if **steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(**steps) {
             return None;
         }
     }

@@ -727,10 +727,42 @@ fn expression_role_kind(name: &str) -> &'static str {
     }
 }
 
+/// Where each family of the result publication starts counting: zero.
+#[cfg(not(test))]
+const fn family_counter_start() -> usize {
+    0
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAMILY_COUNTER_START: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn family_counter_start() -> usize {
+    FAMILY_COUNTER_START.get()
+}
+
+/// Run `publish` with every family of the result publications of this
+/// thread starting its counter at `start`: past the step limit, each family
+/// then meets every check on its path with a counter already past it, as a
+/// model large enough would, so a test sees a check that still stops there.
+#[cfg(test)]
+pub(super) fn with_family_counters_from<T>(start: usize, publish: impl FnOnce() -> T) -> T {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAMILY_COUNTER_START.set(self.0);
+        }
+    }
+    let _restore = Restore(FAMILY_COUNTER_START.replace(start));
+    publish()
+}
+
 fn planning_charge(steps: &mut Option<&mut usize>, amount: usize) -> Option<()> {
     if let Some(steps) = steps {
         **steps = steps.saturating_add(amount);
-        if **steps > crate::eval::MAX_STEPS {
+        if super::structural_index::exhausted(**steps) {
             return None;
         }
     }
@@ -1044,6 +1076,15 @@ impl SupportedImpliedSpecializations {
     /// Whether the plan has no candidate edge of its own.
     pub(super) fn is_empty(&self) -> bool {
         self.candidates.owners.is_empty()
+    }
+
+    /// How many relationships of kind `kind` the plan requires.
+    #[cfg(test)]
+    pub(super) fn required_of_kind(&self, kind: &str) -> usize {
+        self.candidates
+            .iter()
+            .filter(|((_, edge), _)| edge.0 == kind)
+            .count()
     }
 
     /// The first field in which two plans differ, the memo and the row
@@ -1424,17 +1465,19 @@ impl Builder {
                 .iter()
                 .any(|role| expression_targets.contains_key(role))
         {
-            let mut local = 0;
-            let evidence = (|| {
-                let steps = steps.as_deref_mut().unwrap_or(&mut local);
-                let raw = super::structural_index::StoredStructure::for_query(self, steps)?;
-                let typing = raw.typing(self, steps)?;
+            let read = |b: &mut Self, steps: &mut usize| {
+                let raw = super::structural_index::StoredStructure::for_query(b, steps)?;
+                let typing = raw.typing(b, steps)?;
                 Some((raw, typing))
-            })();
-            if evidence.is_none() && steps.is_some() {
-                return None;
+            };
+            match steps.as_deref_mut() {
+                Some(steps) => Some(read(self, steps)?),
+                // The scan and the projection are linear in the rows: a
+                // caller with no budget reads them whatever the model's
+                // size, and goes without only when the rows cannot be
+                // scanned at all.
+                None => super::structural_index::unmetered(|steps| read(self, steps)),
             }
-            evidence
         } else {
             None
         };
@@ -1749,12 +1792,17 @@ impl Builder {
             steps.as_deref_mut(),
         )?;
         let kind_candidates = candidates.len();
-        // This optional family uses a bounded certificate even on a legacy
-        // unbounded call. Failure publishes no partial endpoints.
+        // This optional family publishes no partial endpoints. A caller with
+        // no budget reads them unmetered: the read is linear in the rows, so
+        // a fixed allowance would drop every endpoint of a model past a
+        // fixed size.
         let endpoints = if let Some(steps) = steps.as_deref_mut() {
             super::succession_endpoints::endpoints(self, steps)?
         } else {
-            super::succession_endpoints::endpoints(self, &mut 0).unwrap_or_default()
+            super::structural_index::unmetered(|steps| {
+                super::succession_endpoints::endpoints(self, steps)
+            })
+            .unwrap_or_default()
         };
         for (source, target) in endpoints {
             candidates.push((
@@ -1852,7 +1900,10 @@ impl Builder {
         let endpoints = if let Some(steps) = steps.as_deref_mut() {
             super::succession_endpoints::endpoints_from(self, floor, steps)?
         } else {
-            super::succession_endpoints::endpoints_from(self, floor, &mut 0).unwrap_or_default()
+            super::structural_index::unmetered(|steps| {
+                super::succession_endpoints::endpoints_from(self, floor, steps)
+            })
+            .unwrap_or_default()
         };
         for (source, target) in endpoints {
             candidates.push((
@@ -3899,6 +3950,14 @@ impl ResolvedModel {
                 }))
     }
 
+    /// Whether `e` owns a written result parameter: an authored
+    /// ReturnParameterMembership among its relationships.
+    pub(super) fn writes_owned_result(&self, e: ElementRef) -> bool {
+        self.b.elements[e.0].owned_relationships.iter().any(|&r| {
+            self.b.is_authored(r) && is_a!(self.b.elements[r], "ReturnParameterMembership")
+        })
+    }
+
     /// The owned result the checked `Expression::result` answers: the
     /// generated one where the projection is ready, else a written one (a
     /// cast's, an extent's). `None` leaves the read qualified.
@@ -5573,11 +5632,19 @@ impl Builder {
             return;
         }
         debug_assert_eq!(table.owned_results_from, self.elements.len());
-        // Result admission retains its independent full allowance. Dynamic
-        // refusal cannot erase a valid result or BindingConnector subtree.
+        // This publication has no budget, and each family below reads facts
+        // that are linear in the rows (the scan and its projections, every
+        // source row, every row's direct bases), so all of them are read
+        // unmetered: on a fixed allowance a family would come back empty
+        // for every model past a fixed size. Each still counts on a counter
+        // of its own, and one family's refusal for any other reason leaves
+        // the others' rows: a dynamic refusal cannot erase a valid result
+        // or BindingConnector subtree.
+        let unmetered = super::structural_index::Unmetered::enter();
+        let start = family_counter_start();
         let before = self.elements.observe_revision();
         let before_epoch = self.publication.revision();
-        let mut result_steps = 0;
+        let mut result_steps = start;
         let plans = super::owned_results::plan_expression_results(self, &mut result_steps);
         let result_state = if plans.is_some() {
             OwnedResultState::Attempted
@@ -5585,13 +5652,9 @@ impl Builder {
             OwnedResultState::WorkLimited
         };
         let plans = plans.unwrap_or_default();
-        let mut dynamic_steps = plans.len().saturating_mul(11);
-        let mut reserved: IdSet<_> = if dynamic_steps <= crate::eval::MAX_STEPS {
-            plans.iter().flat_map(|plan| plan.ids()).collect()
-        } else {
-            IdSet::default()
-        };
-        let mut default_steps = 0;
+        let mut dynamic_steps = start.saturating_add(plans.len().saturating_mul(11));
+        let mut reserved: IdSet<_> = plans.iter().flat_map(|plan| plan.ids()).collect();
+        let mut default_steps = start;
         let default_plans =
             super::owned_results::plan_constructor_defaults(self, &reserved, &mut default_steps)
                 .unwrap_or_default();
@@ -5602,9 +5665,8 @@ impl Builder {
             .then(|| original_view.as_ref().clone());
         let mut rows = Vec::new();
         let mut result_edges = Vec::new();
-        let mut result_redefinition_steps = plans.len();
         let mut result_roles = Vec::new();
-        let mut local_steps = plans.len().saturating_mul(3);
+        let mut local_steps = start.saturating_add(plans.len().saturating_mul(3));
         let mut local_roles = Vec::new();
         for plan in plans {
             let start = self.elements.len() + rows.len();
@@ -5616,12 +5678,8 @@ impl Builder {
                 &mut rows,
             );
             result_edges.extend(staged.specializations);
-            if result_redefinition_steps <= crate::eval::MAX_STEPS {
-                result_roles.push(staged.featuring[0]);
-            }
-            if local_steps <= crate::eval::MAX_STEPS {
-                local_roles.extend(staged.featuring);
-            }
+            result_roles.push(staged.featuring[0]);
+            local_roles.extend(staged.featuring);
         }
         for plan in default_plans {
             let start = self.elements.len() + rows.len();
@@ -5634,15 +5692,9 @@ impl Builder {
             );
             result_edges.extend(edges);
             local_steps = local_steps.saturating_add(roles.len());
-            if local_steps <= crate::eval::MAX_STEPS {
-                local_roles.extend(roles);
-            }
+            local_roles.extend(roles);
         }
-        let mut dynamic = if dynamic_steps > crate::eval::MAX_STEPS {
-            Err(super::dynamic_invocations::Refusal::WorkLimit)
-        } else {
-            self.prepare_dynamic_graph(&reserved, &mut dynamic_steps, static_prefix)
-        };
+        let mut dynamic = self.prepare_dynamic_graph(&reserved, &mut dynamic_steps, static_prefix);
         let mut graph = None;
         if let Ok(Some(plan)) = &dynamic {
             if !plan.tail.is_empty() {
@@ -5682,9 +5734,7 @@ impl Builder {
                 graph.entry(specific).or_default().push(general);
             }
         }
-        let local = if local_steps > crate::eval::MAX_STEPS {
-            Err(super::dynamic_invocations::Refusal::WorkLimit)
-        } else if local_roles.is_empty() {
+        let local = if local_roles.is_empty() {
             Ok(IdSet::default())
         } else {
             super::local_featuring::prepare(self, &rows, &local_roles, &mut local_steps).map(
@@ -5696,9 +5746,8 @@ impl Builder {
                 },
             )
         };
-        let result_redefinition = if result_redefinition_steps > crate::eval::MAX_STEPS {
-            Err(super::dynamic_invocations::Refusal::WorkLimit)
-        } else if result_roles.is_empty() {
+        let mut result_redefinition_steps = start;
+        let result_redefinition = if result_roles.is_empty() {
             Ok(super::result_redefinition::Evidence::default())
         } else {
             super::result_redefinition::prepare(
@@ -5715,6 +5764,7 @@ impl Builder {
                 )
             })
         };
+        drop(unmetered);
         // Allocate the accepted snapshot and its exact next epoch before the
         // first physical append. Installation performs no semantic reads.
         let epoch = super::publication::Revision::next();
@@ -9151,5 +9201,199 @@ mod owner_role_heritage_tests {
             with_owner_roles >= 36,
             "{with_owner_roles} with owner roles"
         );
+    }
+}
+
+#[cfg(test)]
+mod unmetered_typing_evidence_tests {
+    use super::super::structural_index::{StoredStructure, unmetered, with_step_limit};
+    use super::*;
+    use crate::model::{GraphFormat, Model};
+
+    /// A typed feature's owned typing requires a subsetting of the library
+    /// base of the type's kind, read off the scan and its typing projection.
+    /// On a model with no feature chaining nothing else scans first: past the
+    /// step limit a caller with no budget still reads them, and plans the
+    /// requirement as it does within the limit.
+    #[test]
+    fn a_caller_with_no_budget_plans_owned_typing_requirements_past_the_step_limit() {
+        let mut model = Model::with_graph_format(GraphFormat::CanonicalV3);
+        let parsed = model.add_library_source(
+            "Base.kerml",
+            "standard library package Base { classifier Anything; datatype DataValue specializes Anything; feature things : Anything; feature dataValues : DataValue subsets things; }",
+        );
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let parsed = model.add_source("user.kerml", "datatype D; feature datum : D;");
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let mut r = ResolvedModel::build(&model);
+        let datum = r.resolve_qualified("datum").unwrap().0;
+        let base = r.resolve_qualified("Base::dataValues").unwrap().0;
+        let base = r.b.elements[base].id;
+        // A build that has kept no plan, no structure and no rows by id.
+        let cold = |r: &mut ResolvedModel| {
+            r.b.supported_implied = None;
+            r.b.positional_redefinitions = None;
+            r.b.library_plans_decided = None;
+            r.b.drop_inherited_memos();
+            r.b.stored_structure = None;
+            r.b.id_index = None;
+        };
+        let plan = |r: &mut ResolvedModel| {
+            cold(r);
+            r.b.positional_direct_bases();
+            Arc::clone(r.b.supported_implied.as_ref().unwrap())
+        };
+        let requires_base = |plan: &SupportedImpliedSpecializations| {
+            plan.candidates
+                .iter()
+                .any(|((source, edge), _)| source == datum && edge.3 == base)
+        };
+        let within = plan(&mut r);
+        assert!(requires_base(&within), "planned within the limit");
+        // What the cheapest scan counts: one on a build that has its rows
+        // by id already. Below it no budgeted reader scans.
+        cold(&mut r);
+        r.b.ensure_ids();
+        let scan = unmetered(|steps| {
+            StoredStructure::for_query(&mut r.b, steps).expect("unmetered");
+            *steps
+        });
+        with_step_limit(scan - 1, || {
+            cold(&mut r);
+            r.b.ensure_ids();
+            assert!(StoredStructure::for_query(&mut r.b, &mut 0).is_none());
+            let past = plan(&mut r);
+            assert!(requires_base(&past), "planned past the limit");
+            if let Some(difference) = past.difference(&within) {
+                panic!("implied plans differ: {difference}");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod unmetered_publication_tests {
+    use super::super::dynamic_graph::Outcome;
+    use super::super::structural_index::with_step_limit;
+    use super::*;
+    use crate::model::{GraphFormat, Model};
+
+    const USER: &str = "package P {
+        private import ScalarValues::*;
+        part def Pt { attribute x : Integer = 1; attribute y : Integer = 2; }
+        calc def Add { in a : Integer; in b : Integer = 5; return : Integer = a + b; }
+        part def Maker {
+            attribute c = new Pt(3);
+            attribute d = new Pt();
+            attribute e = new Pt(y = 7);
+            attribute z = Add(1);
+            attribute zz = Add(a = 2, b = 3);
+            attribute g = Add(Add(1), 2);
+        }
+    }";
+
+    fn published(format: GraphFormat) -> ResolvedModel {
+        published_with(format, |_| ())
+    }
+
+    fn published_with(format: GraphFormat, prepare: impl FnOnce(&mut Builder)) -> ResolvedModel {
+        let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../spec-refs/SysML-v2-Release/sysml.library");
+        let mut model = Model::with_graph_format(format);
+        model.load_library_dir(&library).unwrap();
+        let parsed = model.add_source("user.sysml", USER);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let mut r = ResolvedModel::build(&model);
+        prepare(&mut r.b);
+        let e = r.user_elements().next().unwrap();
+        r.implied_relationships(e);
+        r
+    }
+
+    /// A name its caller supplied is counted apart from the rows: with the
+    /// dynamic family's counter past the step limit, as a large model's rows
+    /// leave it, the family is planned as it is within the limit.
+    #[test]
+    fn a_supplied_name_does_not_refuse_the_dynamic_family_of_a_large_model() {
+        let named = || {
+            published_with(GraphFormat::CanonicalV3, |b| {
+                b.external_implied_names
+                    .insert("supplied".into(), uuid::Uuid::nil());
+            })
+        };
+        let state = |r: &ResolvedModel| {
+            let graph = r.b.dynamic_graph.as_ref().unwrap();
+            (
+                graph.outcome.clone(),
+                graph.plan.as_ref().map(|plan| plan.tail.len()),
+                r.b.elements.len(),
+            )
+        };
+        let within = named();
+        assert!(within.b.dynamic_graph.as_ref().unwrap().plan.is_some());
+        let past = with_family_counters_from(crate::eval::MAX_STEPS + 1, named);
+        assert_eq!(state(&past), state(&within));
+    }
+
+    /// Every family of the result publication reads facts that are linear
+    /// in the rows, and the publication has no budget: past the step limit
+    /// a model is given the rows a model within it is given, on either
+    /// graph format. The canonical graph adds the constructors' default
+    /// bindings and the invocations' and constructors' typings, which the
+    /// dynamic family plans; the featuring of the generated rows is planned
+    /// on both.
+    ///
+    /// The limit is far below what any family counts on the library alone,
+    /// and above what one bounded proof of the static planning before the
+    /// publication counts.
+    #[test]
+    fn a_publication_with_no_budget_gives_every_family_its_rows_past_the_step_limit() {
+        for format in [GraphFormat::LegacyV2, GraphFormat::CanonicalV3] {
+            let rows = |r: &ResolvedModel| -> Vec<_> {
+                r.b.elements
+                    .iter()
+                    .map(|e| (e.ty, e.id, e.owned_relationships.to_vec()))
+                    .collect()
+            };
+            let state = |r: &ResolvedModel| {
+                let graph = r.b.dynamic_graph.as_ref().unwrap();
+                (
+                    graph.outcome.clone(),
+                    graph.plan.as_ref().map(|plan| plan.tail.len()),
+                    graph.local_featuring_outcome == Outcome::Accepted,
+                    graph.result_redefinition_outcome == Outcome::Accepted,
+                    r.b.implied.as_ref().unwrap().owned_results_state
+                        == OwnedResultState::Attempted,
+                )
+            };
+            let within = published(format);
+            let (_, dynamic, local, redefinitions, results) = state(&within);
+            assert!(local && redefinitions && results, "{format:?}");
+            assert_eq!(
+                dynamic.is_some_and(|tail| tail > 0),
+                format == GraphFormat::CanonicalV3,
+                "{format:?}: the dynamic family's rows"
+            );
+            let defaults = |r: &ResolvedModel| {
+                let from = r.b.implied.as_ref().unwrap().owned_results_from;
+                (from..r.b.elements.len())
+                    .filter(|&row| r.b.elements[row].ty == "BindingConnector")
+                    .count()
+            };
+            with_step_limit(1_000, || {
+                let past = published(format);
+                assert_eq!(state(&past), state(&within), "{format:?}");
+                assert_eq!(defaults(&past), defaults(&within), "{format:?}");
+                assert!(rows(&past) == rows(&within), "{format:?}: the rows");
+            });
+            // The same with the limit where it is and every family's counter
+            // starting past it: a reader on a family's path that compared
+            // against the limit itself would stop here, where one asking
+            // whether to stop does not.
+            let past = with_family_counters_from(crate::eval::MAX_STEPS + 1, || published(format));
+            assert_eq!(state(&past), state(&within), "{format:?}");
+            assert_eq!(defaults(&past), defaults(&within), "{format:?}");
+            assert!(rows(&past) == rows(&within), "{format:?}: the rows");
+        }
     }
 }

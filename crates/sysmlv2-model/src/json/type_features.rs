@@ -74,7 +74,7 @@ pub(super) fn supported_root(ty: &str) -> bool {
 
 fn charge(steps: &mut usize, n: usize) -> Result<(), TypeInputIssue> {
     *steps = steps.saturating_add(n);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(TypeInputIssue::WorkLimit)
     } else {
         Ok(())

@@ -12,14 +12,14 @@ use std::collections::HashMap;
 
 fn charge(steps: &mut usize, n: usize) -> Result<(), Refusal> {
     *steps = steps.saturating_add(n);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(Refusal::WorkLimit)
     } else {
         Ok(())
     }
 }
 fn incomplete(steps: &usize) -> Refusal {
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Refusal::WorkLimit
     } else {
         Refusal::Incomplete
@@ -1160,6 +1160,102 @@ mod tests {
             .unwrap();
         r.implied_relationships(e);
         generated(&r);
+    }
+    /// A proof that stops short is a work limit only where the reader
+    /// stops for the limit: for a caller with no budget it is incomplete
+    /// evidence, which skips one root or one base and keeps the rest.
+    #[test]
+    fn a_read_with_no_budget_stops_short_as_incomplete_past_the_step_limit() {
+        use crate::json::structural_index::{unmetered, with_step_limit};
+        with_step_limit(0, || {
+            assert!(matches!(incomplete(&1), Refusal::WorkLimit));
+            assert!(matches!(charge(&mut 0, 1), Err(Refusal::WorkLimit)));
+            unmetered(|steps| {
+                assert!(charge(steps, 1).is_ok());
+                assert!(matches!(incomplete(steps), Refusal::Incomplete));
+            });
+        });
+    }
+
+    /// The results of a model's expressions, and the redefinitions those
+    /// results owe, are admitted from reads that are linear in the rows: the
+    /// scan and every source row for the results; the membership and typing
+    /// projections and every row's direct bases for the redefinitions. A
+    /// budgeted reader past the step limit is told its budget ran out. The
+    /// publication has no budget, so a model past the limit is given the
+    /// rows a model within it is given.
+    #[test]
+    fn a_publication_with_no_budget_gives_results_their_redefinitions_past_the_step_limit() {
+        use crate::json::{
+            dynamic_graph::Outcome,
+            implied::OwnedResultState,
+            owned_results::plan_expression_results,
+            structural_index::{unmetered, with_step_limit},
+        };
+        // A reference's result redefines the canonical result; an
+        // invocation's redefines its callee's, read off every row's bases.
+        const USER: &str = "function F {in a; return r;} feature n; feature x=n; feature y=F(n); class K; feature k=K;";
+        let publish = |r: &mut ResolvedModel| {
+            let e = r
+                .user_elements()
+                .find(|&e| r.element_type(e) == "FeatureReferenceExpression")
+                .unwrap();
+            r.implied_relationships(e);
+        };
+        let rows = |r: &ResolvedModel| -> Vec<_> {
+            r.b.elements
+                .iter()
+                .map(|e| (e.ty, e.id, e.owned_relationships.to_vec()))
+                .collect()
+        };
+        let redefined = |r: &ResolvedModel| -> Vec<_> {
+            let from = r.b.implied.as_ref().unwrap().owned_results_from;
+            (from..r.b.elements.len())
+                .filter(|&row| r.b.elements[row].ty == "Redefinition")
+                .filter_map(|row| r.b.elements[row].props.get("redefinedFeature"))
+                .filter_map(|target| target.as_reference())
+                .collect()
+        };
+        let mut within = unpublished(LIB, USER);
+        publish(&mut within);
+        let id = |r: &mut ResolvedModel, name: &str| {
+            let e = r.resolve_qualified(name).unwrap();
+            r.element_id(e)
+        };
+        let canonical = id(&mut within, "Performances::Evaluation::result");
+        let callee = id(&mut within, "F::r");
+        let targets = redefined(&within);
+        assert!(targets.contains(&canonical), "{targets:?}");
+        assert!(targets.contains(&callee), "{targets:?}");
+        // What a scan of an unpublished build counts. Below it no budgeted
+        // reader scans.
+        let scan = unmetered(|steps| {
+            StoredStructure::for_query(&mut unpublished(LIB, USER).b, steps).expect("unmetered");
+            *steps
+        });
+        with_step_limit(scan - 1, || {
+            assert!(plan_expression_results(&mut unpublished(LIB, USER).b, &mut 0).is_none());
+            assert!(matches!(
+                canonical_witness(&mut unpublished(LIB, USER).b, &mut 0),
+                Err(Refusal::WorkLimit)
+            ));
+            // Every attempt starts from a build that has kept nothing.
+            let mut past = unpublished(LIB, USER);
+            publish(&mut past);
+            assert!(
+                past.b.implied.as_ref().unwrap().owned_results_state == OwnedResultState::Attempted
+            );
+            assert_eq!(
+                past.b
+                    .dynamic_graph
+                    .as_ref()
+                    .unwrap()
+                    .result_redefinition_outcome,
+                Outcome::Accepted
+            );
+            assert_eq!(redefined(&past), targets);
+            assert!(rows(&past) == rows(&within), "the rows of the two builds");
+        });
     }
     #[test]
     fn result_inheritance_replays_from_fresh_cached_prepared_and_decoded_libraries() {

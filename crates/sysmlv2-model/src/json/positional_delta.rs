@@ -14,7 +14,7 @@ pub(super) enum Refusal {
 
 fn charge(steps: &mut usize, amount: usize) -> Result<(), Refusal> {
     *steps = steps.saturating_add(amount);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(Refusal::WorkLimit)
     } else {
         Ok(())

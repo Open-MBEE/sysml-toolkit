@@ -41,7 +41,7 @@ pub struct FunctionResultReport {
 }
 fn charge(steps: &mut usize, n: usize) -> Result<(), TypeInputIssue> {
     *steps = steps.saturating_add(n);
-    if *steps > crate::eval::MAX_STEPS {
+    if super::structural_index::exhausted(*steps) {
         Err(TypeInputIssue::WorkLimit)
     } else {
         Ok(())
@@ -139,8 +139,10 @@ impl ResolvedModel {
         Ok(self.checked_type_features(receiver, steps)?.inputs)
     }
 
-    /// Select the first effective ReturnParameterMembership of an ordinary
-    /// Function. Absence is reported only for a complete supported provider.
+    /// Select the first effective ReturnParameterMembership of a Function
+    /// of any kind (a calculation, constraint or requirement definition
+    /// among them). Absence is reported only for a complete supported
+    /// provider.
     /// This does not certify uniqueness or validity of the Function as a whole.
     pub fn function_result_report(&mut self, receiver: ElementRef) -> FunctionResultReport {
         self.function_result_report_with_budget(receiver, 0)
@@ -153,7 +155,7 @@ impl ResolvedModel {
         let mut steps = initial;
         let result = if self.b.elements.get(receiver.0).is_none() {
             Err(TypeInputIssue::InvalidElement)
-        } else if self.b.elements[receiver.0].ty != "Function" {
+        } else if !crate::metaclass::conforms(self.b.elements[receiver.0].ty, "Function") {
             Err(TypeInputIssue::UnsupportedConfiguration)
         } else {
             self.checked_type_features(receiver.0, &mut steps)

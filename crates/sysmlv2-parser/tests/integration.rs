@@ -21,6 +21,7 @@ mod checked_cardinality;
 mod checked_chain_scopes;
 mod checked_constructors;
 mod checked_definition_usage;
+mod checked_derived_from_answered;
 mod checked_end_contexts;
 mod checked_expression_receivers;
 mod checked_import_planning;

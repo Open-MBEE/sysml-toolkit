@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A session over interchange JSON says which derived id each id of the document stands for: `Session::explicit_ids` (Rust), `explicitIds()` (WebAssembly, a JSON array of `[derivedId, givenId]` pairs) and `explicit_ids()` (Python) list, sorted, every element whose document id differs from the id this toolkit derives, with the derived id: the one a session over the same unit texts under the same unit names gives the element. A host that reads the lifted text again (to draw it, to edit it, or to read a merged copy of it) relates what that session answers to the document's ids without pairing the two exports itself. A session over text, or over a document this toolkit emitted, lists none.
+- The interchange JSON constructors of the WebAssembly and Python bindings take the unit names of the lifted text, as the Rust `Session::from_interchange_json_named` does: `fromInterchangeJson(json, lib, snapshot, indent, flexo, unitNames)` and `fromInterchangeJsonWithPreparedLibrary(json, library, indent, flexo, unitNames)` with `unitNames` a JSON string array, and `from_interchange_json(json, lib, flexo, unit_names)`. The unit name prefixes every derived id, so a host that keeps the lifted text under its own file names gets the derived ids `explicit_ids` relates. Documents past the list are named as before; an empty name is refused.
+
+### Changed
+
+- Rust callers of the WebAssembly binding crate pass the new trailing `unit_names` argument (`None` for the previous behaviour) to `Session::from_interchange_json` and `Session::from_interchange_json_with_prepared_library`. JavaScript callers are unaffected: the argument is optional.
+
 ## v0.13.1
 
 ### Fixed

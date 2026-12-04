@@ -77,6 +77,21 @@ assert.throws(() => Session.fromInterchangeJson(records), /omits the inverse own
 const fromFlexo = Session.fromInterchangeJson(records, undefined, undefined, undefined, true);
 assert.equal(fromFlexo.units(), Session.fromInterchangeJson(session.toCompactJson()).units());
 
+// A document under ids of its own, lifted under a unit name of the host's
+// choosing: it keeps its ids, and each is related to the id a session over
+// the lifted text gives the element.
+const own = JSON.parse(session.toCompactJson());
+let foreign = JSON.stringify(own);
+own.forEach((e, k) => { foreign = foreign.replaceAll(e["@id"], k.toString(16).padStart(8, "0") + e["@id"].slice(8)); });
+const underUnitNames = Session.fromInterchangeJson(foreign, undefined, undefined, undefined, undefined, JSON.stringify(["torch.sysml"]));
+const [unit] = JSON.parse(underUnitNames.units());
+assert.equal(unit.name, "torch.sysml");
+const textIds = new Set(JSON.parse(Session.fromSources(JSON.stringify([{ name: unit.name, text: unit.text }])).toCompactJson()).map(e => e["@id"]));
+const pairs = JSON.parse(underUnitNames.explicitIds());
+assert.equal(pairs.length, own.length, "every element of the document is related");
+assert.ok(pairs.every(([derived]) => textIds.has(derived)), "to an element of the text");
+assert.equal(session.explicitIds(), "[]", "a session over text has none");
+
 // Anonymous graph nodes have IDs, but deliberately have no qualified name.
 const anonymous = Session.fromSources(JSON.stringify([{ name: "anonymous.sysml", text:
   "package P { action a; action b; succession first a then b; constraint { true } }" }]));

@@ -377,6 +377,15 @@ For payloads produced by foreign tools (or unnamed roots), `id_map_from(input_js
 []
 ```
 
+A host that keeps the lifted text under file names of its own passes them as `unit_names` (the i-th name for the i-th document). The session keeps the document's ids, and `explicit_ids()` relates each one that differs from the derivation to the id a session over that text under those names gives the element, as sorted `(derived_id, given_id)` pairs, paired by ownership path rather than by name. It is empty here, where the payload carries this toolkit's own ids:
+
+```pycon
+>>> j.explicit_ids()
+[]
+>>> sysmlv2.Session.from_interchange_json(json.dumps(elements), unit_names=["rig.sysml"]).units()[0][1]
+'rig.sysml'
+```
+
 Library-typed payloads generally need the standard library at lift time — `from_interchange_json(json, lib="<sysml.library dir>")` names library element ids during the lift and keeps the library loaded, like `load_library`. Non-fatal lift problems (unknown properties, unresolvable in-payload refs) land in `warnings()` instead of failing the load. The full form (`to_full_json()`) adds the derived properties and implied relationships the schema materializes and, by default, annotates dangling references with their source spelling. A partial model — one whose references don't all resolve — therefore survives emit → reload losslessly without requiring a Flexo envelope. Pass `recover_refs=False` only for compatibility with the historical lossy form:
 
 ```pycon

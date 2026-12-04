@@ -588,23 +588,45 @@ impl Session {
     /// payload the way Flexo MMS returns it, deriving the
     /// `owningRelationship` and `owningRelatedElement` it omits from the
     /// owners' `ownedRelationship` and `ownedRelatedElement`; without it
-    /// such a payload is refused.
+    /// such a payload is refused. `unit_names` names the lifted units:
+    /// the i-th name for the i-th document, documents past the list named
+    /// as without it (see `explicit_ids`).
     #[staticmethod]
-    #[pyo3(signature = (json, lib = None, flexo = false))]
-    fn from_interchange_json(json: &str, lib: Option<&str>, flexo: bool) -> PyResult<Session> {
+    #[pyo3(signature = (json, lib = None, flexo = false, unit_names = None))]
+    fn from_interchange_json(
+        json: &str,
+        lib: Option<&str>,
+        flexo: bool,
+        unit_names: Option<Vec<String>>,
+    ) -> PyResult<Session> {
         let mut value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| refused(e.to_string()))?;
         if flexo {
             value = sysmlv2_transform::unwrap_flexo(value).map_err(|e| refused(e.to_string()))?;
         }
+        let unit_names = unit_names.unwrap_or_default();
+        if let Some(i) = unit_names.iter().position(String::is_empty) {
+            return Err(refused(format!("unit name {i} is empty")));
+        }
+        let lib = lib.map(|dir| sysmlv2_transform::Library::dir(std::path::Path::new(dir)));
         Ok(Session {
-            inner: TSession::from_interchange_json_with_library(
-                &value,
-                lib.map(std::path::Path::new),
-            )
-            .map_err(failed)?,
+            inner: TSession::from_interchange_json_named(&value, lib.as_ref(), &unit_names)
+                .map_err(failed)?,
             gen: 0,
         })
+    }
+
+    /// The ids the loaded document carried where they differ from the ids
+    /// this toolkit derives, as sorted `(derived_id, given_id)` pairs
+    /// (empty for a session over text): the derived id is the one a
+    /// session over the same unit texts and names gives the element, the
+    /// given id the one this session exports.
+    fn explicit_ids(&self) -> Vec<(String, String)> {
+        self.inner
+            .explicit_ids()
+            .into_iter()
+            .map(|(derived, given)| (derived.to_string(), given.to_string()))
+            .collect()
     }
 
     /// Open a session over a compact-form CBOR payload (`bytes`) — the

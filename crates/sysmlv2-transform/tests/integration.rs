@@ -10,6 +10,7 @@ mod cardinality_identity;
 mod cbor_session;
 mod compact_emission;
 mod eligibility;
+mod explicit_ids;
 mod exposure_roundtrip;
 mod extract;
 mod format_transport_adversarial;

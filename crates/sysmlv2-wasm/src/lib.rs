@@ -164,6 +164,21 @@ fn parse_library(json: &str, snapshot: Option<Vec<u8>>) -> Result<Library, Strin
     })
 }
 
+/// The unit names for the documents of an interchange payload, a JSON
+/// string array; absent means none. An empty name is refused at the
+/// boundary, as for sources ([`parse_sources`]).
+fn parse_unit_names(json: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(json) = json else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<String> =
+        serde_json::from_str(json).map_err(|e| format!("unitNames must be [string]: {e}"))?;
+    if let Some(i) = names.iter().position(String::is_empty) {
+        return Err(format!("unitNames must be [string]: name {i} is empty"));
+    }
+    Ok(names)
+}
+
 fn parse_indent(s: Option<&str>) -> Result<Indent, String> {
     match s {
         None | Some("") => Ok(Indent::default()),
@@ -1363,7 +1378,7 @@ impl Session {
     }
 
     /// Open interchange JSON against a shared prepared library; `flexo`
-    /// as in [`Self::from_interchange_json`].
+    /// and `unitNames` as in [`Self::from_interchange_json`].
     #[allow(clippy::needless_pass_by_value)]
     #[wasm_bindgen(js_name = fromInterchangeJsonWithPreparedLibrary)]
     pub fn from_interchange_json_with_prepared_library(
@@ -1371,13 +1386,14 @@ impl Session {
         library: &PreparedLibrary,
         indent: Option<String>,
         flexo: Option<bool>,
+        #[wasm_bindgen(js_name = unitNames)] unit_names: Option<String>,
     ) -> Result<Session, String> {
         let value = interchange_value(json, flexo)?;
         Ok(Session {
             inner: TSession::from_interchange_json_indented(
                 &value,
                 Some(&library.inner),
-                &[],
+                &parse_unit_names(unit_names.as_deref())?,
                 parse_indent(indent.as_deref())?,
             )
             .map_err(|e| e.to_string())?,
@@ -1551,6 +1567,11 @@ impl Session {
     /// deriving the `owningRelationship` and `owningRelatedElement` it
     /// omits from the owners' `ownedRelationship` and
     /// `ownedRelatedElement`; without it such a payload is refused.
+    /// The optional `unitNames` (a JSON string array) names the lifted
+    /// units: the i-th name for the i-th document, documents past the
+    /// list named as without it. The unit name prefixes every derived id,
+    /// so a host that reads the lifted text again under its own file
+    /// names gets the ids [`Self::explicit_ids`] relates.
     // The export boundary converts an optional string only when owned.
     #[allow(clippy::needless_pass_by_value)]
     #[wasm_bindgen(js_name = fromInterchangeJson)]
@@ -1560,6 +1581,7 @@ impl Session {
         lib_snapshot: Option<Vec<u8>>,
         indent: Option<String>,
         flexo: Option<bool>,
+        #[wasm_bindgen(js_name = unitNames)] unit_names: Option<String>,
     ) -> Result<Session, String> {
         let value = interchange_value(json, flexo)?;
         let lib = lib_sources_json
@@ -1570,7 +1592,7 @@ impl Session {
             inner: TSession::from_interchange_json_indented(
                 &value,
                 lib.as_ref(),
-                &[],
+                &parse_unit_names(unit_names.as_deref())?,
                 parse_indent(indent.as_deref())?,
             )
             .map_err(|e| e.to_string())?,
@@ -2429,6 +2451,23 @@ impl Session {
     /// string array.
     pub fn warnings(&self) -> String {
         json!(self.inner.warnings()).to_string()
+    }
+
+    /// The ids the loaded document carried where they differ from the ids
+    /// this toolkit derives, as a JSON array of `[derivedId, givenId]`
+    /// pairs, sorted (`[]` for a session over text): the derived id is the
+    /// one a session over the same unit texts and names gives the element
+    /// (`Session.fromSources` with [`Self::source`]'s units), the given id
+    /// the one this session exports. See the Rust `Session::explicit_ids`.
+    #[wasm_bindgen(js_name = explicitIds)]
+    pub fn explicit_ids(&self) -> String {
+        let pairs: Vec<[String; 2]> = self
+            .inner
+            .explicit_ids()
+            .into_iter()
+            .map(|(derived, given)| [derived.to_string(), given.to_string()])
+            .collect();
+        json!(pairs).to_string()
     }
 
     /// Compact interchange JSON (KerML 10.4) for the session's model.

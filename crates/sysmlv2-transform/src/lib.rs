@@ -2771,6 +2771,27 @@ impl Session {
         !self.explicit_ids.is_empty()
     }
 
+    /// The session's **explicit ids** as `(derived, given)` pairs, sorted:
+    /// for every element whose loaded document carried an id other than
+    /// the one this toolkit derives, the derived id — the id a session
+    /// opened over [`Self::units`] (the same texts under the same names)
+    /// gives the element — and the given id the session keeps for it.
+    /// Elements whose given id is the derived one are not listed, so a
+    /// session over text, or over a document this toolkit emitted, has
+    /// none. This is the relation a host needs to read what a session
+    /// over the lifted text answers (diagrams, a re-read after an edit of
+    /// the text) under the document's ids. An edit keeps an entry while
+    /// its element keeps its derived id and its metaclass (IDS.md).
+    pub fn explicit_ids(&self) -> Vec<(Uuid, Uuid)> {
+        let mut pairs: Vec<(Uuid, Uuid)> = self
+            .explicit_ids
+            .iter()
+            .map(|(derived, (given, _))| (*derived, *given))
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
     /// Non-fatal problems from lifting interchange JSON (empty for
     /// sessions opened over text).
     pub fn warnings(&self) -> &[String] {

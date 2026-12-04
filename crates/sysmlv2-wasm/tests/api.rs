@@ -137,7 +137,7 @@ fn units_and_interchange_roundtrip() {
         1
     );
     assert!(s.to_full_json(true, Some("all".into())).is_err());
-    let mut back = Session::from_interchange_json(&full, None, None, None, None).unwrap();
+    let mut back = Session::from_interchange_json(&full, None, None, None, None, None).unwrap();
     assert!(back.resolve("Flashlight::flashlight::battery").is_some());
     assert_eq!(back.unresolved_count(), 0);
     let warnings: serde_json::Value = serde_json::from_str(&back.warnings()).unwrap();
@@ -168,7 +168,7 @@ fn flexo_option_derives_the_ownership_back_references_flexo_omits() {
     )
     .to_string();
     for flexo in [None, Some(false)] {
-        let refused = Session::from_interchange_json(&records, None, None, None, flexo)
+        let refused = Session::from_interchange_json(&records, None, None, None, flexo, None)
             .err()
             .expect("refused without the flexo option");
         assert!(
@@ -176,9 +176,10 @@ fn flexo_option_derives_the_ownership_back_references_flexo_omits() {
             "{refused}"
         );
     }
-    let derived = Session::from_interchange_json(&records, None, None, None, Some(true)).unwrap();
+    let derived =
+        Session::from_interchange_json(&records, None, None, None, Some(true), None).unwrap();
     let complete =
-        Session::from_interchange_json(&compact.to_string(), None, None, None, None).unwrap();
+        Session::from_interchange_json(&compact.to_string(), None, None, None, None, None).unwrap();
     assert_eq!(derived.units(), complete.units());
     assert_eq!(derived.to_compact_json(), complete.to_compact_json());
 }
@@ -242,7 +243,8 @@ fn the_unit_table_is_the_units_the_compact_payload_carries() {
     .unwrap();
     assert_table(&on_library, "on a library");
     let lifted =
-        Session::from_interchange_json(&several.to_compact_json(), None, None, None, None).unwrap();
+        Session::from_interchange_json(&several.to_compact_json(), None, None, None, None, None)
+            .unwrap();
     assert_table(&lifted, "lifted from compact JSON");
     let decoded = Session::from_compact_cbor(&several.to_compact_cbor(), None, None, None).unwrap();
     assert_eq!(
@@ -274,12 +276,75 @@ fn the_unit_table_is_the_units_the_compact_payload_carries() {
         let id = element["@id"].as_str().unwrap();
         document = document.replace(id, &format!("{k:08x}{}", &id[8..]));
     }
-    let explicit = Session::from_interchange_json(&document, None, None, None, None).unwrap();
+    let explicit = Session::from_interchange_json(&document, None, None, None, None, None).unwrap();
     let described: serde_json::Value =
         serde_json::from_str(&sysmlv2_wasm::describe_cbor(&explicit.to_compact_cbor()).unwrap())
             .unwrap();
     assert_eq!(described["explicitIds"], true);
     assert_table(&explicit, "explicit ids");
+}
+
+#[test]
+fn explicit_ids_relate_a_documents_ids_to_the_text_under_the_given_unit_names() {
+    let s = Session::from_sources(&sources(&[("f.sysml", FLASHLIGHT)])).unwrap();
+    let mut document = s.to_compact_json();
+    let compact: serde_json::Value = serde_json::from_str(&document).unwrap();
+    let mut given = std::collections::BTreeSet::new();
+    for (k, element) in compact.as_array().unwrap().iter().enumerate() {
+        let id = element["@id"].as_str().unwrap().to_owned();
+        let foreign = format!("{k:08x}{}", &id[8..]);
+        document = document.replace(&id, &foreign);
+        given.insert(foreign);
+    }
+
+    let names = Some(r#"["flashlight.sysml"]"#.to_owned());
+    let lifted = Session::from_interchange_json(&document, None, None, None, None, names).unwrap();
+    let units: serde_json::Value = serde_json::from_str(&lifted.units()).unwrap();
+    let units = units.as_array().unwrap();
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0]["name"], "flashlight.sysml");
+
+    // [[derived, given]]: the derived id is the one a session over the
+    // lifted text under the same unit name gives the element
+    let over_text = Session::from_sources(&sources(&[(
+        "flashlight.sysml",
+        units[0]["text"].as_str().unwrap(),
+    )]))
+    .unwrap();
+    let text: serde_json::Value = serde_json::from_str(&over_text.to_compact_json()).unwrap();
+    let text_ids: std::collections::BTreeSet<&str> = text
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["@id"].as_str().unwrap())
+        .collect();
+    let pairs: Vec<[String; 2]> = serde_json::from_str(&lifted.explicit_ids()).unwrap();
+    assert_eq!(pairs.len(), given.len());
+    for [derived, foreign] in &pairs {
+        assert!(
+            text_ids.contains(derived.as_str()),
+            "{derived} is an id of the text"
+        );
+        assert!(
+            given.contains(foreign),
+            "{foreign} is an id of the document"
+        );
+    }
+
+    // a session over text has none
+    assert_eq!(s.explicit_ids(), "[]");
+    // an empty unit name is refused at the boundary
+    let refused = Session::from_interchange_json(
+        &document,
+        None,
+        None,
+        None,
+        None,
+        Some(r#"[""]"#.to_owned()),
+    )
+    .err()
+    .expect("an empty unit name is refused");
+    assert!(refused.contains("name 0 is empty"), "{refused}");
 }
 
 #[test]
@@ -1916,7 +1981,8 @@ fn foreign_payload_base_digests_and_applies_raw() {
     // Raw digest of the payload document = the delta's base digest = the
     // loaded session's digest.
     assert_eq!(state_digest_of(&base_json).unwrap(), base_digest);
-    let receiver = Session::from_interchange_json(&base_json, None, None, None, None).unwrap();
+    let receiver =
+        Session::from_interchange_json(&base_json, None, None, None, None, None).unwrap();
     assert_eq!(
         receiver.state_digest(),
         base_digest,

@@ -83,11 +83,11 @@ assert.equal(fromFlexo.units(), Session.fromInterchangeJson(session.toCompactJso
 const own = JSON.parse(session.toCompactJson());
 let foreign = JSON.stringify(own);
 own.forEach((e, k) => { foreign = foreign.replaceAll(e["@id"], k.toString(16).padStart(8, "0") + e["@id"].slice(8)); });
-const named = Session.fromInterchangeJson(foreign, undefined, undefined, undefined, undefined, JSON.stringify(["torch.sysml"]));
-const [unit] = JSON.parse(named.units());
+const underUnitNames = Session.fromInterchangeJson(foreign, undefined, undefined, undefined, undefined, JSON.stringify(["torch.sysml"]));
+const [unit] = JSON.parse(underUnitNames.units());
 assert.equal(unit.name, "torch.sysml");
 const textIds = new Set(JSON.parse(Session.fromSources(JSON.stringify([{ name: unit.name, text: unit.text }])).toCompactJson()).map(e => e["@id"]));
-const pairs = JSON.parse(named.explicitIds());
+const pairs = JSON.parse(underUnitNames.explicitIds());
 assert.equal(pairs.length, own.length, "every element of the document is related");
 assert.ok(pairs.every(([derived]) => textIds.has(derived)), "to an element of the text");
 assert.equal(session.explicitIds(), "[]", "a session over text has none");

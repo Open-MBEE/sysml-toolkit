@@ -85,6 +85,10 @@ struct CallEvidence {
     // This is a COMPLETE argument projection, never a derived Vec whose
     // missing/unmapped entries have already been discarded.
     arguments: Evidence<Vec<Node>>,
+    /// The argument that continues a comma list (`','(a, ','(b, c))`):
+    /// one pair per value, walked in a loop at the list's depth instead
+    /// of recursively one level per value.
+    continuation: Option<Node>,
 }
 struct OwnedFeatureEvidence {
     input_or_result: ModelLevelEvaluability,
@@ -271,23 +275,15 @@ impl<P: EvidenceProvider> Proof<P> {
             Kind::Reference => self.reference(node, depth),
             Kind::Invocation | Kind::Constructor => {
                 let constructor = matches!(kind, Kind::Constructor);
-                let call = match self.provider.call(node, constructor, &mut self.budget) {
-                    Ok(call) => call,
-                    Err(reason) => return Unknown(reason),
-                };
-                let mut result = if constructor { Yes } else { call.function };
-                match call.arguments {
-                    Err(reason) => and(result, Unknown(reason)),
-                    Ok(arguments) => {
-                        for argument in arguments {
-                            result = and(result, self.walk(argument, depth + 1));
-                            if result == No {
-                                break;
-                            }
-                        }
-                        result
-                    }
+                // The pairs a comma list continues with, entered here as
+                // `walk` enters a node: owned, so an ownership cycle
+                // through them is refused, and tracked by every frame.
+                let mut entered = Vec::new();
+                let result = self.call_chain(node, constructor, depth, &mut entered);
+                for pair in entered {
+                    self.active_owned.remove(&pair);
                 }
+                result
             }
             Kind::General => {
                 let general = match self.provider.general(node, &mut self.budget) {
@@ -320,6 +316,63 @@ impl<P: EvidenceProvider> Proof<P> {
                 }
                 result
             }
+        }
+    }
+    /// The invocation rule over `node` and the comma-list pairs it
+    /// continues with: the function and every other argument of each pair,
+    /// conjoined. Each pair continued with is entered into `entered`.
+    fn call_chain(
+        &mut self,
+        mut node: Node,
+        constructor: bool,
+        depth: usize,
+        entered: &mut Vec<Node>,
+    ) -> ModelLevelEvaluability {
+        let mut result = Yes;
+        loop {
+            let call = match self.provider.call(node, constructor, &mut self.budget) {
+                Ok(call) => call,
+                Err(reason) => return and(result, Unknown(reason)),
+            };
+            if !constructor {
+                result = and(result, call.function);
+            }
+            let arguments = match call.arguments {
+                Ok(arguments) => arguments,
+                Err(reason) => return and(result, Unknown(reason)),
+            };
+            let continuation = call.continuation.filter(|_| !constructor);
+            for argument in arguments {
+                if Some(argument) == continuation {
+                    continue;
+                }
+                result = and(result, self.walk(argument, depth + 1));
+                if result == No {
+                    return No;
+                }
+            }
+            let Some(next) = continuation else {
+                return result;
+            };
+            match self.provider.kind(next, &mut self.budget) {
+                Ok(Kind::Invocation) => {}
+                Ok(_) => return and(result, self.walk(next, depth + 1)),
+                Err(reason) => return and(result, Unknown(reason)),
+            }
+            if let Err(reason) = self.budget.charge(1 + self.tracking.len()) {
+                return and(result, Unknown(reason));
+            }
+            if !self.active_owned.insert(next) {
+                return and(
+                    result,
+                    Unknown(ModelLevelEvaluabilityUnknown::CyclicOwnership),
+                );
+            }
+            entered.push(next);
+            for frame in &mut self.tracking {
+                frame.owned_nodes.insert(next);
+            }
+            node = next;
         }
     }
     fn reference(&mut self, node: Node, depth: usize) -> ModelLevelEvaluability {
@@ -370,6 +423,9 @@ mod tests {
             unfeatured: ModelLevelEvaluability,
         },
         Call(Evidence<Vec<Node>>, ModelLevelEvaluability),
+        /// A comma-list pair: a call whose second argument continues the
+        /// list when it is a pair too.
+        Pair(Evidence<Vec<Node>>, ModelLevelEvaluability),
         Result(Node),
     }
     struct Mock(HashMap<Node, MockNode>);
@@ -384,7 +440,7 @@ mod tests {
                     MockNode::Leaf => Kind::Leaf,
                     MockNode::Forbidden => Kind::Forbidden,
                     MockNode::Reference { .. } => Kind::Reference,
-                    MockNode::Call(..) => Kind::Invocation,
+                    MockNode::Call(..) | MockNode::Pair(..) => Kind::Invocation,
                     MockNode::Result(_) => Kind::General,
                 },
             )
@@ -413,12 +469,23 @@ mod tests {
             })
         }
         fn call(&mut self, node: Node, _: bool, _: &mut Budget) -> Evidence<CallEvidence> {
-            let MockNode::Call(arguments, function) = self.0[&node].clone() else {
-                panic!()
+            let (arguments, function, pair) = match self.0[&node].clone() {
+                MockNode::Call(arguments, function) => (arguments, function, false),
+                MockNode::Pair(arguments, function) => (arguments, function, true),
+                _ => panic!(),
+            };
+            let continuation = match arguments.as_deref() {
+                Ok(&[_, second])
+                    if pair && matches!(self.0.get(&second), Some(MockNode::Pair(..))) =>
+                {
+                    Some(second)
+                }
+                _ => None,
             };
             Ok(CallEvidence {
                 function,
                 arguments,
+                continuation,
             })
         }
         fn general(&mut self, node: Node, _: &mut Budget) -> Evidence<GeneralEvidence> {
@@ -555,5 +622,67 @@ mod tests {
             proof.walk(0, 129),
             Unknown(ModelLevelEvaluabilityUnknown::DepthLimit)
         );
+    }
+    /// A list of `n` values as pairs: pair `2i` holds value `2i + 1` and
+    /// continues with pair `2i + 2`; the last pair holds two values.
+    fn list(n: usize) -> Vec<(Node, MockNode)> {
+        let mut nodes = Vec::new();
+        for i in 0..n - 1 {
+            let pair = 2 * i;
+            nodes.push((pair, MockNode::Pair(Ok(vec![pair + 1, pair + 2]), Yes)));
+            nodes.push((pair + 1, MockNode::Leaf));
+        }
+        nodes.push((2 * (n - 1), MockNode::Leaf));
+        nodes
+    }
+    #[test]
+    fn a_comma_list_is_walked_at_one_depth_however_long() {
+        // Far deeper than the proof's depth bound, one pair per value.
+        let mut long = proof(list(1000));
+        long.budget.limit = usize::MAX;
+        assert_eq!(long.walk(0, 0), Yes);
+        assert!(long.active_owned.is_empty());
+    }
+    #[test]
+    fn a_comma_list_conjoins_every_pair() {
+        // A value of a later pair that is not evaluable, or a later pair
+        // whose arguments cannot be listed, decides the whole list.
+        let mut nodes = list(5);
+        nodes.retain(|(n, _)| *n != 5);
+        nodes.push((5, MockNode::Forbidden));
+        assert_eq!(proof(nodes).report(0).classification, No);
+        let mut nodes = list(5);
+        nodes.retain(|(n, _)| *n != 4);
+        nodes.push((
+            4,
+            MockNode::Pair(
+                Err(ModelLevelEvaluabilityUnknown::IncompleteArgumentMapping),
+                Yes,
+            ),
+        ));
+        assert_eq!(
+            proof(nodes).report(0).classification,
+            Unknown(ModelLevelEvaluabilityUnknown::IncompleteArgumentMapping)
+        );
+        let mut nodes = list(5);
+        nodes.retain(|(n, _)| *n != 2);
+        nodes.push((2, MockNode::Pair(Ok(vec![3, 4]), No)));
+        assert_eq!(proof(nodes).report(0).classification, No);
+    }
+    #[test]
+    fn a_comma_list_owning_itself_is_refused() {
+        // Pair 2 continues with pair 0, which is already being walked.
+        let nodes = [
+            (0, MockNode::Pair(Ok(vec![1, 2]), Yes)),
+            (1, MockNode::Leaf),
+            (2, MockNode::Pair(Ok(vec![3, 0]), Yes)),
+            (3, MockNode::Leaf),
+        ];
+        let mut p = proof(nodes);
+        assert_eq!(
+            p.walk(0, 0),
+            Unknown(ModelLevelEvaluabilityUnknown::CyclicOwnership)
+        );
+        assert!(p.active_owned.is_empty());
     }
 }

@@ -411,7 +411,7 @@ pub fn empty_base_digest() -> Uuid {
 
 /// Rebase `target`'s element ids onto `base` before diffing: a target
 /// element whose ownership path (the IDS.md segment chain,
-/// `sysmlv2_model::ids::segment_paths`) matches a base element's
+/// `sysmlv2_model::ids::segment_path_keys`) matches a base element's
 /// adopts that element's id, so unchanged elements coincide by
 /// identity even when the two payloads assigned ids independently
 /// (different unit names, single- vs multi-unit builds, foreign
@@ -440,17 +440,21 @@ pub fn rebase_ids(base: &Value, target: &Value) -> Result<Value, Error> {
     let base_arr = array(base)?;
     let mut out = array(target)?.clone();
     let none = |_: &str| None;
-    let base_paths = sysmlv2_model::ids::segment_paths(base, &none).map_err(Error::new)?;
-    let target_paths = sysmlv2_model::ids::segment_paths(target, &none).map_err(Error::new)?;
+    // Both payloads' chains are named in one table, so equal chains have
+    // one key: a chain's text is as long as its element is deeply owned.
+    use sysmlv2_model::ids::{PathKey, PathKeys, segment_path_keys};
+    let mut path_keys = PathKeys::new();
+    let base_paths = segment_path_keys(base, &none, &mut path_keys).map_err(Error::new)?;
+    let target_paths = segment_path_keys(target, &none, &mut path_keys).map_err(Error::new)?;
 
     // Roots pair by their first member name — the payload index means
     // nothing across producers — and leftovers pair in payload order.
-    let roots = |paths: &[Option<(usize, String)>]| -> Vec<usize> {
+    let roots = |paths: &[Option<(usize, PathKey)>]| -> Vec<usize> {
         paths
             .iter()
             .enumerate()
             .filter_map(|(i, p)| match p {
-                Some((r, s)) if *r == i && s.is_empty() => Some(i),
+                Some((r, s)) if *r == i && *s == PathKeys::ROOT => Some(i),
                 _ => None,
             })
             .collect()
@@ -510,10 +514,10 @@ pub fn rebase_ids(base: &Value, target: &Value) -> Result<Value, Error> {
         }
     }
 
-    let base_at: HashMap<(usize, &str), usize> = base_paths
+    let base_at: HashMap<(usize, PathKey), usize> = base_paths
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| p.as_ref().map(|(r, s)| ((*r, s.as_str()), i)))
+        .filter_map(|(i, p)| p.map(|path| (path, i)))
         .collect();
     let mut remap: HashMap<String, String> = HashMap::new();
     let mut pair_elem: HashMap<usize, usize> = HashMap::new();
@@ -537,7 +541,7 @@ pub fn rebase_ids(base: &Value, target: &Value) -> Result<Value, Error> {
     for (i, p) in target_paths.iter().enumerate() {
         let Some((r, s)) = p else { continue };
         let Some(&br) = pair.get(r) else { continue };
-        let Some(&b) = base_at.get(&(br, s.as_str())) else {
+        let Some(&b) = base_at.get(&(br, *s)) else {
             continue;
         };
         adopt(i, b, &out, &mut remap, &mut pair_elem, &mut base_paired);

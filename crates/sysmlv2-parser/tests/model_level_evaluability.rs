@@ -178,3 +178,60 @@ fn checked_metadata_and_references_survive_materialization_and_id_remap() {
         assert_eq!(model.loaded_library_unit_count(), loaded);
     }
 }
+
+#[test]
+fn metadata_classification_checks_the_reference_and_type_operand() {
+    let mut model = Model::new();
+    model
+        .load_library_dir(&sysmlv2_testkit::library_dir())
+        .unwrap();
+    let unit = model.add_source(
+        "metadata.kerml",
+        "package P {
+            metaclass M { feature x; feature y; }
+            class C {
+                feature runtime : ScalarValues::Integer;
+                @M { x = runtime meta KerML::Feature; y = C @@ KerML::Class; }
+                feature qualified = C::runtime @@ KerML::Feature;
+            }
+        }",
+    );
+    assert!(unit.diagnostics.is_empty(), "{:?}", unit.diagnostics);
+    let diagnostics = sysmlv2_parser::check::validate_semantics(&model);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut r = ResolvedModel::build(&model);
+    // Query the same expressions the metadata body validator saw.
+    let operators: Vec<_> = r
+        .user_elements()
+        .filter(|&e| r.element_type(e) == "OperatorExpression")
+        .collect();
+    assert_eq!(operators.len(), 3);
+    for materialized in [false, true] {
+        if materialized {
+            let class = r.resolve_qualified("P::C").unwrap();
+            assert!(!r.implied_relationships(class).is_empty());
+        }
+        for &e in &operators {
+            assert_eq!(
+                r.model_level_evaluability(e).classification,
+                Eligibility::Evaluable,
+                "{e:?}, materialized {materialized}"
+            );
+        }
+    }
+    model.add_source(
+        "missing.kerml",
+        "feature badType = P::C @@ Missing; feature badElement = Missing @@ KerML::Class;",
+    );
+    let mut r = ResolvedModel::build(&model);
+    for name in ["badType", "badElement"] {
+        let e = value(&mut r, name);
+        assert!(
+            matches!(
+                r.model_level_evaluability(e).classification,
+                Eligibility::Unknown(_)
+            ),
+            "{name}"
+        );
+    }
+}

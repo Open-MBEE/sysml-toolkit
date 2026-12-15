@@ -7,10 +7,15 @@ use crate::{
 };
 use sysmlv2_syntax::{Span, diag::Diagnostic};
 
+/// Whether `e` is a type of occurrences: a class, an occurrence usage, a
+/// feature typed by a class, or a type of another kind that specializes a
+/// class (`classifier C specializes Occurrences::Occurrence`), directly or
+/// through its other general types.
 fn occurrence(b: &Builder, g: &Facts, e: usize) -> bool {
     is_a!(b.elements[e], "Class")
         || is_a!(b.elements[e], "OccurrenceUsage")
         || g.typed(b, e).iter().any(|&t| is_a!(b.elements[t], "Class"))
+        || g.closure(e).iter().any(|&t| is_a!(b.elements[t], "Class"))
 }
 pub(super) fn variable(b: &Builder, g: &Facts, e: usize) -> bool {
     if flag(b, e, "isVariable") {
@@ -625,11 +630,7 @@ pub(super) fn validate(r: &ResolvedModel, model: &Model, g: &Facts) -> Vec<(usiz
                 );
             }
             for end in ends {
-                let types = g.typed(b, end);
-                let minimal = types
-                    .iter()
-                    .filter(|&&t| !types.iter().any(|&u| u != t && g.closure(u).contains(&t)))
-                    .count();
+                let minimal = super::relationships::minimal_types(b, g, g.typed(b, end)).len();
                 if minimal > 1 {
                     report(
                         end,

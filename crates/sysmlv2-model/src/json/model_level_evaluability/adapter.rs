@@ -261,6 +261,16 @@ struct RepositoryEvidence<'a> {
     graph: Option<StoredGraph>,
     relations: TypeRelations,
     self_target: Option<Option<usize>>,
+    /// Operator → its designated library function, as the checked global
+    /// resolution named it for this query. The resolution is global, so
+    /// every expression of an operator shares the answer; a comma list
+    /// asks it once per value.
+    operator_callees: HashMap<String, Evidence<usize>>,
+    /// Callee → whether it is a model-level evaluable library function.
+    callee_verdicts: HashMap<usize, ModelLevelEvaluability>,
+    /// The callees' feature projections, shared by this query's binding
+    /// reports.
+    bindings: super::super::constructor_bindings::ConstructorBatchEvidence,
 }
 impl<'a> RepositoryEvidence<'a> {
     fn new(model: &'a mut ResolvedModel) -> Self {
@@ -269,6 +279,9 @@ impl<'a> RepositoryEvidence<'a> {
             graph: None,
             relations: TypeRelations::default(),
             self_target: None,
+            operator_callees: HashMap::new(),
+            callee_verdicts: HashMap::new(),
+            bindings: Default::default(),
         }
     }
     fn prepare(&mut self, budget: &mut Budget) -> Evidence<()> {
@@ -287,15 +300,31 @@ impl<'a> RepositoryEvidence<'a> {
     /// data or control function library, through the checked global
     /// resolution.
     fn operator_callee(&mut self, node: usize, budget: &mut Budget) -> Evidence<usize> {
-        const EFFECTIVE: &str = "Kernel-Functions-Expression-modelLevelEvaluable_Feature";
         let operator = self.model.b.elements[node]
             .props
             .get("operator")
             .and_then(|v| v.as_str())
             .ok_or(IncompleteCallee)?
             .to_owned();
+        if let Some(known) = self.operator_callees.get(&operator) {
+            budget.charge(1)?;
+            return *known;
+        }
+        let found = self.resolve_operator_callee(node, &operator, budget);
+        if found != Err(WorkLimit) {
+            self.operator_callees.insert(operator, found);
+        }
+        found
+    }
+    fn resolve_operator_callee(
+        &mut self,
+        node: usize,
+        operator: &str,
+        budget: &mut Budget,
+    ) -> Evidence<usize> {
+        const EFFECTIVE: &str = "Kernel-Functions-Expression-modelLevelEvaluable_Feature";
         for package in ["BaseFunctions", "DataFunctions", "ControlFunctions"] {
-            let names = [package.to_owned(), operator.clone()];
+            let names = [package.to_owned(), operator.to_owned()];
             let model = &mut *self.model;
             let found = structural_read(budget, |steps| {
                 let raw = StoredStructure::for_query(&mut model.b, steps)?;
@@ -467,6 +496,10 @@ impl EvidenceProvider for RepositoryEvidence<'_> {
         constructor: bool,
         budget: &mut Budget,
     ) -> Evidence<CallEvidence> {
+        // The second input of `x @@ T` is a type reference, not an
+        // expression argument. Check its typing separately below.
+        let meta_test = self.model.b.elements[node].ty == "OperatorExpression"
+            && self.model.prop_str(node, "operator") == Some("@@");
         let mut numeric_callee = None;
         let supplied =
             if constructor && self.model.b.graph_format == crate::model::GraphFormat::CanonicalV3 {
@@ -496,12 +529,20 @@ impl EvidenceProvider for RepositoryEvidence<'_> {
                     .elements
                     .get(node)
                     .is_some_and(|e| matches!(e.ty, "InvocationExpression" | "OperatorExpression"))
+                // A `,` pair's operands are its own parameters' values in
+                // order, which the designated-callee walk below lists
+                // completely. Certifying each pair's binding would cost a
+                // long list a full binding report per value.
+                && !meta_test
+                && !self.model.b.is_comma_pair(node)
             {
                 let mut issue = IncompleteArgumentMapping;
                 let mapping = structural_read(budget, |steps| {
-                    let report = self
-                        .model
-                        .invocation_binding_report_with_budget(ElementRef(node), *steps);
+                    let report = self.model.invocation_binding_report_in_batch(
+                        ElementRef(node),
+                        *steps,
+                        &mut self.bindings,
+                    );
                     *steps = report.steps;
                     match report.arguments {
                         Ok(arguments) => {
@@ -565,14 +606,21 @@ impl EvidenceProvider for RepositoryEvidence<'_> {
         let function = if constructor {
             Yes
         } else if let Some(callee) = numeric_callee {
-            budget.charge(self.model.b.elements.len())?;
-            if self
-                .model
-                .function_is_model_level_evaluable(&super::super::Reference::Element(callee))
-            {
-                Yes
+            if let Some(&known) = self.callee_verdicts.get(&callee.0) {
+                budget.charge(1)?;
+                known
             } else {
-                Unknown(IncompleteCallee)
+                budget.charge(self.model.b.elements.len())?;
+                let verdict = if self
+                    .model
+                    .function_is_model_level_evaluable(&super::super::Reference::Element(callee))
+                {
+                    Yes
+                } else {
+                    Unknown(IncompleteCallee)
+                };
+                self.callee_verdicts.insert(callee.0, verdict);
+                verdict
             }
         } else {
             Unknown(IncompleteCallee)
@@ -587,7 +635,43 @@ impl EvidenceProvider for RepositoryEvidence<'_> {
             _ if designated => Ok(Vec::new()),
             _ => Err(IncompleteArgumentMapping),
         };
-        for (membership, parameter) in graph.features(&self.model.b, node, budget)? {
+        let mut features = graph.features(&self.model.b, node, budget)?;
+        if meta_test {
+            // Only authored operands define this syntax. The checked walk
+            // also visits materialized result and specialization rows.
+            features.retain(|&(membership, _)| !self.model.is_implied(ElementRef(membership)));
+            let [(input, _), (type_member, parameter)] = features.as_slice() else {
+                return Err(MissingOrMalformedMembership);
+            };
+            let b = &self.model.b;
+            if b.elements[*input].ty != "ParameterMembership"
+                || b.elements[*type_member].ty != "ParameterMembership"
+                || graph.valuation(b, *parameter, budget)?.is_some()
+            {
+                return Err(MissingOrMalformedMembership);
+            }
+            let mut rows = graph.relationships(b, *parameter, budget)?;
+            rows.retain(|&rel| !self.model.is_implied(ElementRef(rel)));
+            let [typing] = rows.as_slice() else {
+                return Err(MissingOrMalformedMembership);
+            };
+            if b.elements[*typing].ty != "FeatureTyping" {
+                return Err(MissingOrMalformedMembership);
+            }
+            structural_read(budget, |steps| {
+                super::super::type_relations::endpoint(
+                    &mut self.model.b,
+                    *parameter,
+                    *typing,
+                    &["typedFeature", "specific"],
+                    &["type", "general"],
+                    "Type",
+                    steps,
+                )
+            })?;
+            features.pop();
+        }
+        for (membership, parameter) in features {
             if !is_a!(self.model.b.elements[membership], "ParameterMembership")
                 || conforms(
                     self.model.b.elements[membership].ty,
@@ -613,9 +697,18 @@ impl EvidenceProvider for RepositoryEvidence<'_> {
                 }
             }
         }
+        // A comma list of three or more values is right-nested pairs,
+        // `','(a, ','(b, c))`: the second operand of a two-operand `,`
+        // that is itself a `,` continues the list.
+        let comma = |i: usize| self.model.b.is_comma_pair(i);
+        let continuation = match arguments.as_deref() {
+            Ok(&[_, second]) if comma(node) && comma(second) => Some(second),
+            _ => None,
+        };
         Ok(CallEvidence {
             function,
             arguments,
+            continuation,
         })
     }
     fn general(&mut self, node: usize, budget: &mut Budget) -> Evidence<GeneralEvidence> {

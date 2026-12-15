@@ -52,6 +52,30 @@ pub(super) fn incompatible(b: &mut Builder, g: &Facts, a: &[usize], z: &[usize])
         })
     })
 }
+/// The types of a feature without the redundant ones: each type once, and
+/// none that another of them specializes. `Base::Anything` is general to
+/// every type, whether or not the specialization is written, so a feature
+/// that redefines an end typed by it and names a type of its own has that
+/// one type.
+pub(super) fn minimal_types(b: &Builder, g: &Facts, mut types: Vec<usize>) -> Vec<usize> {
+    types.sort_unstable();
+    types.dedup();
+    let minimal: Vec<usize> = types
+        .iter()
+        .copied()
+        .filter(|&t| {
+            !types.iter().any(|&u| {
+                u != t
+                    && (g.named(b, t, "Base::Anything")
+                        || g.closure(u).contains(&t)
+                        || g.context(u).contains(&t))
+            })
+        })
+        .collect();
+    // Types that specialize each other leave none; they are then compared
+    // as written.
+    if minimal.is_empty() { types } else { minimal }
+}
 fn subject(b: &Builder, g: &Facts, e: usize) -> Option<usize> {
     g.effective_members(b, e).into_iter().find(|&m| {
         b.elements[m]
@@ -114,12 +138,8 @@ pub(super) fn validate(
         }
         let inline_cross = b.owned_cross_features.get(&e).copied();
         if let Some(cross) = inline_cross {
-            let mut a = g.typed(b, e);
-            let mut z = g.typed(b, cross);
-            a.sort_unstable();
-            a.dedup();
-            z.sort_unstable();
-            z.dedup();
+            let a = minimal_types(b, g, g.typed(b, e));
+            let z = minimal_types(b, g, g.typed(b, cross));
             if !a.is_empty() && !z.is_empty() && a != z {
                 report(
                     "validateFeatureCrossFeatureType",
@@ -187,12 +207,8 @@ pub(super) fn validate(
                         }
                     }
                 }
-                let mut a = g.typed(b, e);
-                let mut z = g.typed(b, crossed);
-                a.sort_unstable();
-                a.dedup();
-                z.sort_unstable();
-                z.dedup();
+                let a = minimal_types(b, g, g.typed(b, e));
+                let z = minimal_types(b, g, g.typed(b, crossed));
                 if !a.is_empty() && !z.is_empty() && a != z {
                     report(
                         "validateFeatureCrossFeatureType",
@@ -251,10 +267,25 @@ pub(super) fn validate(
                 }
             }
         }
-        if r.b.elements[e].ty == "RequirementUsage" {
-            if let (Some(s), Some(parent)) =
-                (subject(b, g, e), g.owner[e].and_then(|o| subject(b, g, o)))
-            {
+        // A subrequirement's subject is bound to its container's (SysML
+        // 7.21.2): a composite requirement usage nested in a requirement
+        // definition or usage. A requirement owned by a case, or a referential
+        // one such as an `in` parameter, has no such binding, and a subject
+        // given a value of its own is bound to that value instead.
+        if r.b.elements[e].ty == "RequirementUsage" && flag(b, e, "isComposite") {
+            let container = g.owner[e].filter(|&o| {
+                is_a!(b.elements[o], "RequirementDefinition")
+                    || is_a!(b.elements[o], "RequirementUsage")
+            });
+            let valued = |s: usize| {
+                g.outgoing_relationships(s)
+                    .iter()
+                    .any(|&v| is_a!(b.elements[v], "FeatureValue"))
+            };
+            if let (Some(s), Some(parent)) = (
+                subject(b, g, e).filter(|&s| !valued(s)),
+                container.and_then(|o| subject(b, g, o)),
+            ) {
                 bindings.push((unit, span, g.typed(b, s), g.typed(b, parent)));
             }
         }

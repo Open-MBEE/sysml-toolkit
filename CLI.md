@@ -782,12 +782,12 @@ doc = json.load(open('vehicle.json'))
 print(len(doc), 'elements')
 for t, n in collections.Counter(e['@type'] for e in doc).most_common(5):
     print(f'{n:>6}  {t}')"
-7117 elements
+7141 elements
    860  OwningMembership
    696  FeatureMembership
-   500  FeatureValue
-   489  Feature
-   416  ParameterMembership
+   506  FeatureValue
+   495  Feature
+   422  ParameterMembership
 ```
 
 ---
@@ -1805,10 +1805,10 @@ $ export SYSMLV2_AMBIENT=off  # measure the 94-unit official library alone
 $ $sysmlv2 convert --library --lib "$lib" --to compact-json -o stdlib.json
 $ $sysmlv2 convert --library --lib "$lib" --to compact-cbor -o stdlib.s2c
 $ jq length stdlib.json
-91705
+92633
 $ ls -l stdlib.json stdlib.s2c | awk '{print $5, $9}'
-45562383 stdlib.json
-3595357 stdlib.s2c
+45963975 stdlib.json
+3626003 stdlib.s2c
 ```
 
 (The binary form also benefits from implied ownership backpointers — `CBOR.md`, flag 0x20: backpointers that match their derivation from the forward ownership lists never reach the wire, ~10% of this payload.)
@@ -1817,9 +1817,9 @@ The export is deterministic, internally complete (no dangling references; its on
 
 ```console
 $ $sysmlv2 payload stdlib.json | jq .stateDigest
-"dcdb0112-cd0d-59ac-9d00-53f22057197b"
+"4be4221b-fe3b-55ee-a747-1a042fe9c3b1"
 $ $sysmlv2 payload stdlib.s2c | jq .stateDigest
-"dcdb0112-cd0d-59ac-9d00-53f22057197b"
+"4be4221b-fe3b-55ee-a747-1a042fe9c3b1"
 ```
 
 Named library elements carry ids derived from their qualified names (KerML 9.1 — identical across conforming implementations, stable across releases while the name is stable). Truly unnamed elements keep this toolkit's deterministic path-based ids: the norm's positional ids count an implementation's implied-relationship closure, so no portable spelling exists for them — and most are never the target of a cross-model reference; text reaches the others only by the name their membership implies (a `return : T;` is `result`, a `subject : V;` is `subj`). `--library` takes no inputs (the `--lib` directory is the input) and targets `compact-json`, `compact-cbor`, `full-json` and `full-cbor`.
@@ -1829,17 +1829,17 @@ The full form of the library is the same elements with their derived properties 
 ```console
 $ $sysmlv2 convert --library --lib "$lib" --to full-json -o stdlib-full.json
 $ jq length stdlib-full.json
-171267
+172659
 $ jq '[.[] | select(.isImplied == true)] | length' stdlib-full.json
-69558
+70022
 $ jq -c '.[] | select(.qualifiedName == "Parts::Part") | {owned: (.ownedFeature | length), inherited: (.inheritedFeature | length)}' stdlib-full.json
 {"owned":8,"inherited":0}
 $ $sysmlv2 convert --library --lib "$lib" --to full-json --closures closure -o stdlib-full-closure.json
 $ jq -c '.[] | select(.qualifiedName == "Parts::Part") | {owned: (.ownedFeature | length), inherited: (.inheritedFeature | length)}' stdlib-full-closure.json
 {"owned":8,"inherited":81}
 $ ls -l stdlib-full.json stdlib-full-closure.json | awk '{print $5, $9}'
-507758455 stdlib-full-closure.json
-391882850 stdlib-full.json
+511051677 stdlib-full-closure.json
+395158672 stdlib-full.json
 ```
 
 Unset `SYSMLV2_AMBIENT` after reproducing these official-library-only numbers to restore ambient libraries. Byte counts and digests above use the pinned library.

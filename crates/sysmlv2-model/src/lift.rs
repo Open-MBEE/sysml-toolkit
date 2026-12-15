@@ -1045,6 +1045,11 @@ fn ty<'a>(el: El<'a>) -> &'a str {
     el.get("@type").and_then(|v| v.as_str()).unwrap_or("")
 }
 
+/// Whether `el` is a `,` operator expression: one pair of a comma list.
+fn is_comma(el: El<'_>) -> bool {
+    ty(el) == "OperatorExpression" && sval(el, "operator") == Some(",")
+}
+
 fn id_of<'a>(el: El<'a>) -> &'a str {
     el.get("@id").and_then(|v| v.as_str()).unwrap_or("")
 }
@@ -4231,7 +4236,9 @@ impl<'a> Lifter<'a> {
         // position without cloning an ever-growing expression subtree.
         enum Work<'a> {
             Enter(El<'a>, usize),
-            Finish(El<'a>, usize),
+            /// The expression, how many lifted children it takes, and the
+            /// comma-list pairs folded into it (see below).
+            Finish(El<'a>, usize, Vec<El<'a>>),
         }
         let mut work = vec![Work::Enter(el, 0)];
         let mut values = Vec::new();
@@ -4253,8 +4260,37 @@ impl<'a> Lifter<'a> {
                         values.push(None);
                         continue;
                     }
-                    let children = self.expression_children(el);
-                    work.push(Work::Finish(el, children.len()));
+                    let mut children = self.expression_children(el);
+                    // A comma list of three or more values is right-nested
+                    // pairs, `','(a, ','(b, c))`: the second operand of a
+                    // two-operand `,` that is itself a `,` of two or more
+                    // continues the list. The pairs it continues with are
+                    // folded in here, their operands taken as this
+                    // expression's own, so the list lifts as one flat
+                    // sequence (as the flat shape of older payloads does)
+                    // in one pass, and a long list adds no depth.
+                    let mut folded = Vec::new();
+                    if is_comma(el) {
+                        let mut leaves = Vec::new();
+                        while let [head, next] = children[..] {
+                            if !is_comma(next) {
+                                break;
+                            }
+                            let rest = self.expression_children(next);
+                            if rest.len() < 2 || !self.in_progress.insert(id_of(next)) {
+                                // A one-item list stays nested, as written;
+                                // a pair already being lifted is entered
+                                // as an operand, where the cycle is caught.
+                                break;
+                            }
+                            leaves.push(head);
+                            folded.push(next);
+                            children = rest;
+                        }
+                        leaves.append(&mut children);
+                        children = leaves;
+                    }
+                    work.push(Work::Finish(el, children.len(), folded));
                     work.extend(
                         children
                             .into_iter()
@@ -4262,7 +4298,7 @@ impl<'a> Lifter<'a> {
                             .map(|child| Work::Enter(child, depth + 1)),
                     );
                 }
-                Work::Finish(el, count) => {
+                Work::Finish(el, count, folded) => {
                     let children = values.split_off(values.len() - count);
                     let missing = children.iter().any(Option::is_none);
                     let implicit_subject = ty(el) == "OperatorExpression"
@@ -4291,6 +4327,9 @@ impl<'a> Lifter<'a> {
                         ));
                     }
                     self.in_progress.remove(id_of(el));
+                    for pair in folded {
+                        self.in_progress.remove(id_of(pair));
+                    }
                     values.push(expr);
                 }
             }
@@ -4633,6 +4672,9 @@ impl<'a> Lifter<'a> {
             });
         }
         if op == "," {
+            // A list of three or more items arrives flat: `lift_expr`
+            // folds the right-nested pairs it is made of into their first
+            // pair, as the flat shape of older payloads holds them.
             return mk(ExprKind::Sequence(ops));
         }
         if op == "all" {

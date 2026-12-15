@@ -235,6 +235,23 @@ assert j.units()[0][1] == "t.sysml"
 assert j.resolve("Rig::Vehicle") is not None
 assert json.loads(j.to_compact_json())[0]["@id"] == elements[0]["@id"]  # id-stable
 assert j.id_map_from(json.dumps(elements)) == []
+assert j.explicit_ids() == []                  # the toolkit's own ids: nothing to relate
+# under a unit name of the host's choosing the document keeps its ids, and
+# each is related to the id a session over the lifted text gives it
+k = sysmlv2.Session.from_interchange_json(json.dumps(elements), unit_names=["rig.sysml"])
+assert k.units()[0][1] == "rig.sysml"
+assert json.loads(k.to_compact_json())[0]["@id"] == elements[0]["@id"]
+text_ids = {e["@id"] for e in json.loads(sysmlv2.Session.from_sources([("rig.sysml", k.units()[0][2])]).to_compact_json())}
+assert k.explicit_ids() and k.explicit_ids() == sorted(k.explicit_ids())
+assert all(derived in text_ids for derived, _ in k.explicit_ids())
+# an empty or repeated unit name is refused, and so is a list that does
+# not name every document
+for bad in ([""], ["a.sysml", "a.sysml"], ["a.sysml", "b.sysml"]):
+    try:
+        sysmlv2.Session.from_interchange_json(json.dumps(elements), unit_names=bad)
+    except sysmlv2.RefusedError:
+        continue
+    raise AssertionError(f"unit names {bad} were accepted")
 full = json.loads(j.to_full_json())
 assert len(full) >= len(elements)
 

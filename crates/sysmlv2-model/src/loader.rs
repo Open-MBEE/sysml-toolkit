@@ -95,7 +95,7 @@ pub fn id_reference_bindings(document: &Value) -> IdReferenceBindings {
 /// for every element of `document` whose structural counterpart in the
 /// rebuilt `model` derives a different id, plus the number of document
 /// elements with no counterpart. Counterparts are paired by ownership
-/// path (`ids::segment_paths`): roots by document order, then the
+/// path (`ids::segment_path_keys`): roots by document order, then the
 /// `ownedRelationship` / `ownedRelatedElement` positions and names —
 /// the same walk the derivation uses, so a document this toolkit emitted
 /// pairs completely and maps nothing.
@@ -117,7 +117,7 @@ fn paired_id_map(
     external: &dyn Fn(&str) -> Option<String>,
     warnings: &mut Vec<String>,
 ) -> (ExplicitIds, usize) {
-    use crate::ids::segment_paths;
+    use crate::ids::{PathKey, PathKeys, segment_path_keys};
     let omitted = crate::lift::omitted_element_ids(document);
     // Recovery annotations preserve the original unresolved spelling. Use
     // the identity walk's spelling convention so full and compact input have
@@ -198,9 +198,13 @@ fn paired_id_map(
             }
         }
     }
+    // Both walks name their chains in one table, so equal chains have one
+    // key and the pairing below never spells a chain out: a chain is as
+    // long as its element is deeply owned.
+    let mut keys = PathKeys::new();
     let (mut doc_paths, model_paths) = match (
-        segment_paths(&pairing_document, &external),
-        segment_paths(emitted, &external),
+        segment_path_keys(&pairing_document, &external, &mut keys),
+        segment_path_keys(emitted, &external, &mut keys),
     ) {
         (Ok(d), Ok(m)) => (d, m),
         (Err(e), _) | (_, Err(e)) => {
@@ -242,7 +246,7 @@ fn paired_id_map(
     // when a payload has any, so a stray unowned element cannot shift
     // the pairing of every document.
     let ordinal_paths =
-        |paths: Vec<Option<(usize, String)>>, arr: &Value| -> Vec<Option<(usize, String)>> {
+        |paths: Vec<Option<(usize, PathKey)>>, arr: &Value| -> Vec<Option<(usize, PathKey)>> {
             let all: std::collections::BTreeSet<usize> =
                 paths.iter().flatten().map(|(r, _)| *r).collect();
             let namespaces: Vec<usize> = all
@@ -270,7 +274,7 @@ fn paired_id_map(
         let mut v = Vec::new();
         for (i, p) in doc_paths.iter().enumerate() {
             if let Some((o, chain)) = p {
-                if chain.is_empty() {
+                if *chain == PathKeys::ROOT {
                     if v.len() <= *o {
                         v.resize(*o + 1, true);
                     }
@@ -280,36 +284,38 @@ fn paired_id_map(
         }
         v
     };
-    let sole_member_chain: HashMap<usize, String> = {
+    let sole_member_chain: HashMap<usize, PathKey> = {
         // A named sole member chains past its membership (`::Name`); an
         // unnamed one sits under a positional membership (`r0/e0`).
-        let mut per_root: HashMap<usize, Vec<String>> = HashMap::new();
-        for p in model_paths.iter().flatten() {
-            if !p.1.is_empty() && !p.1.contains('/') {
-                per_root.entry(p.0).or_default().push(p.1.clone());
+        let mut per_root: HashMap<usize, Vec<PathKey>> = HashMap::new();
+        for &(o, chain) in model_paths.iter().flatten() {
+            if keys.parent(chain) == Some(PathKeys::ROOT) {
+                per_root.entry(o).or_default().push(chain);
             }
         }
         per_root
             .into_iter()
             .filter_map(|(o, chains)| {
-                if chains.len() != 1 {
+                let &[c] = chains.as_slice() else {
                     return None;
-                }
-                let c = &chains[0];
-                if c.starts_with("::") {
-                    Some((o, c.clone()))
+                };
+                if keys.segment(c).is_some_and(|seg| seg.starts_with("::")) {
+                    Some((o, c))
                 } else {
-                    let element = format!("{c}/e0");
+                    let element = keys.find_child(c, "e0")?;
                     model_paths
                         .iter()
                         .flatten()
-                        .any(|p| p.0 == o && p.1 == element)
+                        .any(|&p| p == (o, element))
                         .then_some((o, element))
                 }
             })
             .collect()
     };
-    let doc_paths: Vec<Option<(usize, String)>> = doc_paths
+    // Per re-rooted document root, the chains already moved under its
+    // sole member.
+    let mut moved: HashMap<usize, HashMap<PathKey, PathKey>> = HashMap::new();
+    let doc_paths: Vec<Option<(usize, PathKey)>> = doc_paths
         .into_iter()
         .map(|p| {
             p.map(|(o, chain)| {
@@ -317,14 +323,13 @@ fn paired_id_map(
                     return (o, chain);
                 }
                 match sole_member_chain.get(&o) {
-                    Some(c) if chain.is_empty() => (o, c.clone()),
-                    Some(c) => (o, format!("{c}/{chain}")),
+                    Some(&c) => (o, keys.rebase(chain, c, moved.entry(o).or_default())),
                     None => (o, chain),
                 }
             })
         })
         .collect();
-    let mut by_path: HashMap<(usize, String), Option<(Uuid, String)>> = HashMap::new();
+    let mut by_path: HashMap<(usize, PathKey), Option<(Uuid, String)>> = HashMap::new();
     for (i, path) in model_paths.into_iter().enumerate() {
         if let (Some(path), Some(id)) = (path, id_at(emitted, i)) {
             by_path
@@ -524,6 +529,13 @@ fn retain_payload_usage_flags(
             .entry(resolved.element_id(e))
             .and_modify(|v| *v = None)
             .or_insert(Some(e));
+        // Flags are kept for Usages alone, and given back to the row of
+        // that path and metaclass, so only a Usage's anchor is counted:
+        // spelling the path of every row costs the square of a comma
+        // list's length, which nests one pair per value.
+        if !crate::metaclass::conforms(resolved.element_type(e), "Usage") {
+            continue;
+        }
         if let Some((unit, path)) = resolved.payload_owned_flag_anchor(e) {
             *anchors.entry((unit, path)).or_insert(0usize) += 1;
         }
@@ -707,6 +719,65 @@ fn load_document_impl(
 mod pairing_tests {
     use super::*;
     use serde_json::json;
+
+    /// A document whose root is a bare Package, as other producers emit:
+    /// the emitted payload of `text` without its root Namespace and that
+    /// Namespace's membership, every id replaced. Returns it with the
+    /// emitted payload and the (emitted id, given id) of every row kept.
+    fn bare_package_document(text: &str) -> (Value, Value, Vec<(Uuid, Uuid)>) {
+        let mut model = Model::new();
+        let unit = model.add_source("bare.sysml", text);
+        assert!(unit.diagnostics.is_empty(), "{:?}", unit.diagnostics);
+        let emitted = model_to_compact_json(&model);
+        let rows = emitted.as_array().unwrap();
+        let root = rows.iter().find(|row| row["@type"] == "Namespace").unwrap();
+        let memberships = root["ownedRelationship"].as_array().unwrap();
+        assert_eq!(memberships.len(), 1);
+        let dropped = [
+            root["@id"].as_str().unwrap(),
+            memberships[0]["@id"].as_str().unwrap(),
+        ];
+        let mut text = serde_json::to_string(
+            &rows
+                .iter()
+                .filter(|row| !dropped.contains(&row["@id"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let mut ids = Vec::new();
+        for (n, row) in rows.iter().enumerate() {
+            let id = row["@id"].as_str().unwrap();
+            if dropped.contains(&id) {
+                continue;
+            }
+            let given = Uuid::from_u128(0x5000 + n as u128);
+            text = text.replace(id, &given.to_string());
+            ids.push((Uuid::parse_str(id).unwrap(), given));
+        }
+        (serde_json::from_str(&text).unwrap(), emitted, ids)
+    }
+
+    #[test]
+    fn a_bare_package_document_pairs_under_the_sole_member() {
+        // The document's chains start at the Package; the model's start at
+        // the root Namespace that holds it. Every row pairs, a long list's
+        // deeply owned values included, and so does a Package whose name
+        // holds the `/` that joins a chain's segments when it is spelled.
+        for text in [
+            "package P { part def D; attribute x = (1, 2, 3, 4, 5); }",
+            "package 'a/b' { part def D; attribute x = (1, 2, 3, 4, 5); }",
+        ] {
+            let (document, emitted, ids) = bare_package_document(text);
+            let mut warnings = Vec::new();
+            let (pairs, unmatched) = paired_id_map(&document, &emitted, &|_| None, &mut warnings);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(unmatched, 0, "{text}");
+            assert_eq!(pairs.len(), ids.len(), "{text}");
+            for (derived, given) in ids {
+                assert_eq!(pairs.get(&derived).map(|(g, _)| *g), Some(given), "{text}");
+            }
+        }
+    }
 
     #[test]
     fn omitted_naming_edges_do_not_change_authored_pairing_or_root_order() {

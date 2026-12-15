@@ -164,6 +164,44 @@ fn parse_library(json: &str, snapshot: Option<Vec<u8>>) -> Result<Library, Strin
     })
 }
 
+/// The unit names for the documents of an interchange payload, a JSON
+/// string array; absent means none. An empty name is refused at the
+/// boundary, as for sources ([`parse_sources`]), and so is a name given
+/// twice: the unit name prefixes every derived id, so two units under
+/// one name would share ids.
+fn parse_unit_names(json: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(json) = json else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<String> =
+        serde_json::from_str(json).map_err(|e| format!("unitNames must be [string]: {e}"))?;
+    if let Some(i) = names.iter().position(String::is_empty) {
+        return Err(format!("unitNames must be [string]: name {i} is empty"));
+    }
+    if let Some(i) = (1..names.len()).find(|&i| names[..i].contains(&names[i])) {
+        return Err(format!(
+            "unitNames must be [string]: name {i} repeats \"{}\"",
+            names[i]
+        ));
+    }
+    Ok(names)
+}
+
+/// Given unit names name every document: a list shorter or longer than
+/// the documents the payload lifted to is refused, so a host never holds
+/// a unit under a name it did not choose while believing it chose them
+/// all. Checked on the lifted session, whose units are the documents.
+fn check_unit_name_count(names: &[String], lifted: &TSession) -> Result<(), String> {
+    let documents = lifted.units().count();
+    if names.is_empty() || names.len() == documents {
+        return Ok(());
+    }
+    Err(format!(
+        "unitNames must name every document: {} name(s) for {documents} document(s)",
+        names.len()
+    ))
+}
+
 fn parse_indent(s: Option<&str>) -> Result<Indent, String> {
     match s {
         None | Some("") => Ok(Indent::default()),
@@ -1363,7 +1401,7 @@ impl Session {
     }
 
     /// Open interchange JSON against a shared prepared library; `flexo`
-    /// as in [`Self::from_interchange_json`].
+    /// and `unitNames` as in [`Self::from_interchange_json`].
     #[allow(clippy::needless_pass_by_value)]
     #[wasm_bindgen(js_name = fromInterchangeJsonWithPreparedLibrary)]
     pub fn from_interchange_json_with_prepared_library(
@@ -1371,18 +1409,19 @@ impl Session {
         library: &PreparedLibrary,
         indent: Option<String>,
         flexo: Option<bool>,
+        #[wasm_bindgen(js_name = unitNames)] unit_names: Option<String>,
     ) -> Result<Session, String> {
         let value = interchange_value(json, flexo)?;
-        Ok(Session {
-            inner: TSession::from_interchange_json_indented(
-                &value,
-                Some(&library.inner),
-                &[],
-                parse_indent(indent.as_deref())?,
-            )
-            .map_err(|e| e.to_string())?,
-            gen: 0,
-        })
+        let unit_names = parse_unit_names(unit_names.as_deref())?;
+        let inner = TSession::from_interchange_json_indented(
+            &value,
+            Some(&library.inner),
+            &unit_names,
+            parse_indent(indent.as_deref())?,
+        )
+        .map_err(|e| e.to_string())?;
+        check_unit_name_count(&unit_names, &inner)?;
+        Ok(Session { inner, gen: 0 })
     }
 
     /// Open compact CBOR against a shared prepared library.
@@ -1551,6 +1590,20 @@ impl Session {
     /// deriving the `owningRelationship` and `owningRelatedElement` it
     /// omits from the owners' `ownedRelationship` and
     /// `ownedRelatedElement`; without it such a payload is refused.
+    /// The optional `unitNames` (a JSON string array) names the lifted
+    /// units: the i-th name for the i-th document, one name for every
+    /// document (a list of another length is refused, as is an empty or
+    /// repeated name). The unit name prefixes every derived id, so a host
+    /// that reads the lifted text again under its own file names gets the
+    /// ids [`Self::explicit_ids`] relates. A name also says which
+    /// notation its document is written in, as for a unit of text: a
+    /// name ending `.kerml` (in any case) KerML, any other name SysML. A
+    /// document that cannot be written in that notation is refused, so a
+    /// KerML document needs a `.kerml` name. The documents are the
+    /// payload's root namespaces when every element is owned under one of
+    /// them, else the payload is one document; the list's length is
+    /// checked once the payload has lifted, so a payload that does not
+    /// lift is reported first.
     // The export boundary converts an optional string only when owned.
     #[allow(clippy::needless_pass_by_value)]
     #[wasm_bindgen(js_name = fromInterchangeJson)]
@@ -1560,22 +1613,23 @@ impl Session {
         lib_snapshot: Option<Vec<u8>>,
         indent: Option<String>,
         flexo: Option<bool>,
+        #[wasm_bindgen(js_name = unitNames)] unit_names: Option<String>,
     ) -> Result<Session, String> {
         let value = interchange_value(json, flexo)?;
         let lib = lib_sources_json
             .as_deref()
             .map(|s| parse_library(s, lib_snapshot))
             .transpose()?;
-        Ok(Session {
-            inner: TSession::from_interchange_json_indented(
-                &value,
-                lib.as_ref(),
-                &[],
-                parse_indent(indent.as_deref())?,
-            )
-            .map_err(|e| e.to_string())?,
-            gen: 0,
-        })
+        let unit_names = parse_unit_names(unit_names.as_deref())?;
+        let inner = TSession::from_interchange_json_indented(
+            &value,
+            lib.as_ref(),
+            &unit_names,
+            parse_indent(indent.as_deref())?,
+        )
+        .map_err(|e| e.to_string())?;
+        check_unit_name_count(&unit_names, &inner)?;
+        Ok(Session { inner, gen: 0 })
     }
 
     /// Open a session over a compact-form CBOR payload (a `Uint8Array`)
@@ -2429,6 +2483,23 @@ impl Session {
     /// string array.
     pub fn warnings(&self) -> String {
         json!(self.inner.warnings()).to_string()
+    }
+
+    /// The ids the loaded document carried where they differ from the ids
+    /// this toolkit derives, as a JSON array of `[derivedId, givenId]`
+    /// pairs, sorted (`[]` for a session over text): the derived id is the
+    /// one a session over the same unit texts and names gives the element
+    /// (`Session.fromSources` with [`Self::source`]'s units), the given id
+    /// the one this session exports. See the Rust `Session::explicit_ids`.
+    #[wasm_bindgen(js_name = explicitIds)]
+    pub fn explicit_ids(&self) -> String {
+        let pairs: Vec<[String; 2]> = self
+            .inner
+            .explicit_ids()
+            .into_iter()
+            .map(|(derived, given)| [derived.to_string(), given.to_string()])
+            .collect();
+        json!(pairs).to_string()
     }
 
     /// Compact interchange JSON (KerML 10.4) for the session's model.

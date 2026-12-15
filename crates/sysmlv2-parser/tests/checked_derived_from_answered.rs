@@ -450,20 +450,33 @@ fn a_function_of_any_kind_has_its_first_returned_parameter() {
     assert_eq!(own_names(&mut r, &parameters), ["Derived::Small::x"]);
     assert!(parameters.as_array().unwrap().contains(&id(&r, result)));
     assert_eq!(parameters, read(&mut r, small, "directedFeature"));
-    // The parameters of behaviors and of the steps that are not expressions
-    // stay qualified.
-    for path in [
-        "Derived::Twice",
-        "Derived::Drive",
-        "Derived::Drive::accelerate",
-    ] {
-        let e = named(&mut r, path);
-        assert_eq!(
-            r.property(e, "parameter"),
-            Err(PropertyError::Approximate),
-            "{path}"
-        );
-    }
+    // The parameters of a behavior, and of a step that is not an
+    // expression, are its directed features too, the inherited ones
+    // included: a function's end with its result.
+    let function = named(&mut r, "Derived::Twice");
+    assert_eq!(
+        read(&mut r, function, "parameter"),
+        ids(&mut r, &["Derived::Twice::v", "Derived::Twice::result"])
+    );
+    let drive = named(&mut r, "Derived::Drive");
+    let parameters = read(&mut r, drive, "parameter");
+    assert_eq!(
+        parameters,
+        ids(
+            &mut r,
+            &["Derived::Drive::speed", "Derived::Drive::distance"]
+        )
+    );
+    assert_eq!(parameters, read(&mut r, drive, "directedFeature"));
+    // A step with no directed feature has no parameter.
+    let accelerate = named(&mut r, "Derived::Drive::accelerate");
+    assert_eq!(read(&mut r, accelerate, "parameter"), serde_json::json!([]));
+    // Neither is declared on a type that is no behavior or step.
+    let wheel = named(&mut r, "Derived::Wheel");
+    assert_eq!(
+        r.property(wheel, "parameter"),
+        Err(PropertyError::NotDeclared)
+    );
     r.set_closure_policy(ClosurePolicy::Passthrough);
     let f = named(&mut r, "Derived::Twice");
     assert_eq!(r.property(f, "result"), Err(PropertyError::Approximate));
@@ -508,12 +521,16 @@ fn properties_selected_from_a_certified_list_answer_with_it() {
         read(&mut r, outlet, "individualDefinition"),
         serde_json::Value::Null
     );
-    // Refused with the occurrence definitions it selects from.
+    // An action's occurrence definitions are its action definitions, the
+    // library's base one where none is written; none is an individual.
     let accelerate = named(&mut r, "Derived::Drive::accelerate");
-    assert!(r.property(accelerate, "occurrenceDefinition").is_err());
     assert_eq!(
-        r.property(accelerate, "individualDefinition"),
-        Err(PropertyError::Approximate)
+        read(&mut r, accelerate, "occurrenceDefinition"),
+        ids(&mut r, &["Actions::Action"])
+    );
+    assert_eq!(
+        read(&mut r, accelerate, "individualDefinition"),
+        serde_json::Value::Null
     );
 
     // The steps of a behavior are its features that are steps, the
@@ -683,5 +700,634 @@ fn a_redefined_definition_answers_with_the_definition_it_redefines() {
     assert_eq!(
         read(&mut r, annotation, "definition"),
         serde_json::json!([id(&r, tag)])
+    );
+}
+
+#[test]
+fn the_ends_of_an_association_answer_with_its_end_features() {
+    let mut r = model_of(
+        "ends.sysml",
+        "package Ends {
+            part def Wheel;
+            port def Fuel;
+            connection def Mount { end part hub : Wheel; end part rim : Wheel; part spare : Wheel; }
+            connection def Tight :> Mount { end part bolt : Wheel; }
+            interface def Socket { end port supply : Fuel; end port demand : ~Fuel; }
+            part def Car { part a : Wheel; part b : Wheel; connection mount : Mount connect a to b; }
+        }",
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // Each end property redefines the one before, down to the end
+    // features: all of them are the same list on a definition.
+    let mount = named(&mut r, "Ends::Mount");
+    let ends = ids(&mut r, &["Ends::Mount::hub", "Ends::Mount::rim"]);
+    for property in ["endFeature", "associationEnd", "connectionEnd"] {
+        assert_eq!(read(&mut r, mount, property), ends, "{property}");
+    }
+    assert_eq!(
+        r.property(mount, "interfaceEnd"),
+        Err(PropertyError::NotDeclared)
+    );
+    let socket = named(&mut r, "Ends::Socket");
+    let ends = ids(&mut r, &["Ends::Socket::supply", "Ends::Socket::demand"]);
+    for property in [
+        "endFeature",
+        "associationEnd",
+        "connectionEnd",
+        "interfaceEnd",
+    ] {
+        assert_eq!(read(&mut r, socket, property), ends, "{property}");
+    }
+    // The ends a specialization inherits are among them, as they are
+    // among its end features.
+    let tight = named(&mut r, "Ends::Tight");
+    let ends = read(&mut r, tight, "endFeature");
+    assert_eq!(read(&mut r, tight, "connectionEnd"), ends);
+    assert!(
+        own_names_in(&mut r, &ends, "Ends::").contains(&"Ends::Tight::bolt".to_string()),
+        "{ends}"
+    );
+    // A usage is a connector, not an association: its ends are connector
+    // ends, and the association's names are not declared on it.
+    let usage = named(&mut r, "Ends::Car::mount");
+    assert_eq!(
+        read(&mut r, usage, "endFeature"),
+        read(&mut r, usage, "connectorEnd")
+    );
+    assert_eq!(
+        r.property(usage, "connectionEnd"),
+        Err(PropertyError::NotDeclared)
+    );
+    // Not answered below the closure level with the implied heritage.
+    r.set_closure_policy(ClosurePolicy::Passthrough);
+    assert_eq!(
+        r.property(mount, "connectionEnd"),
+        Err(PropertyError::Approximate)
+    );
+}
+
+fn own_names_in(r: &mut ResolvedModel, value: &serde_json::Value, prefix: &str) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| {
+            let e = r.element_by_id(v["@id"].as_str().unwrap())?;
+            r.element_qualified_name(e)
+        })
+        .filter(|name| name.starts_with(prefix))
+        .collect()
+}
+
+const BEHAVIORAL: &str = "package Kinds {
+    private import ScalarValues::*;
+    part def Wheel;
+    action def Drive { in speed : Real; action accelerate; state cruising; calc effort : Twice; }
+    action drive : Drive;
+    action bare;
+    state def Mode { state idle; action warm; }
+    state mode : Mode;
+    calc def Twice { in v : Integer; return : Integer; v * 2 }
+    calc def Other { return : Integer; 1 }
+    calc def Outer { calc inner : Twice; action helper; return : Integer; 1 }
+    calc twice : Twice;
+    constraint def Small { in x : Real; x < 1.0 }
+    constraint small : Small;
+    case def Trial { subject s : Wheel; }
+    case trial : Trial;
+    analysis def Study { subject s : Wheel; }
+    analysis study : Study;
+    verification def Check { subject s : Wheel; }
+    verification check : Check;
+    use case def Use { subject s : Wheel; }
+    use case served : Use;
+    flow def Pipe;
+    part def Car {
+        part a : Wheel;
+        part b : Wheel;
+        flow feed : Pipe from a to b;
+    }
+    enum def Color { enum red; }
+    action wrong : Wheel;
+    calc two : Twice, Other;
+    verification loose : Trial;
+    verification mixed : Trial, Check;
+}";
+
+#[test]
+fn a_behavioral_usage_has_the_definitions_of_its_own_kind() {
+    let mut r = model_of(
+        "kinds.sysml",
+        BEHAVIORAL,
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // Each kind's own definition property redefines the complete type
+    // collection: `type`, `definition`, `behavior` and the occurrence
+    // definitions read as it, every one of them the same list.
+    for (usage, own, definition) in [
+        ("Kinds::drive", "actionDefinition", "Kinds::Drive"),
+        ("Kinds::bare", "actionDefinition", "Actions::Action"),
+        ("Kinds::mode", "stateDefinition", "Kinds::Mode"),
+    ] {
+        let e = named(&mut r, usage);
+        let expected = ids(&mut r, &[definition]);
+        for property in [
+            "type",
+            "definition",
+            "behavior",
+            "occurrenceDefinition",
+            "actionDefinition",
+            own,
+        ] {
+            assert_eq!(read(&mut r, e, property), expected, "{usage}.{property}");
+        }
+        // The compatibility reader has the written typings only, so it
+        // agrees where one is written, as it does for a part.
+        if definition.starts_with("Kinds::") {
+            assert_eq!(expected, derived(&mut r, e, "type"), "{usage}");
+        }
+    }
+    let wheel = named(&mut r, "Kinds::Car::a");
+    assert_eq!(read(&mut r, wheel, "type"), derived(&mut r, wheel, "type"));
+    let bare = named(&mut r, "Kinds::bare");
+    assert_eq!(derived(&mut r, bare, "type"), serde_json::json!([]));
+    // A calculation, a constraint and a case have at most one, so their
+    // own property is single-valued where `type` stays a list.
+    for (usage, own, definition) in [
+        ("Kinds::twice", "calculationDefinition", "Kinds::Twice"),
+        ("Kinds::twice", "function", "Kinds::Twice"),
+        ("Kinds::small", "constraintDefinition", "Kinds::Small"),
+        ("Kinds::small", "predicate", "Kinds::Small"),
+        ("Kinds::trial", "caseDefinition", "Kinds::Trial"),
+        ("Kinds::trial", "calculationDefinition", "Kinds::Trial"),
+        ("Kinds::study", "analysisCaseDefinition", "Kinds::Study"),
+        ("Kinds::study", "caseDefinition", "Kinds::Study"),
+        ("Kinds::check", "verificationCaseDefinition", "Kinds::Check"),
+        ("Kinds::check", "caseDefinition", "Kinds::Check"),
+        ("Kinds::served", "useCaseDefinition", "Kinds::Use"),
+    ] {
+        let e = named(&mut r, usage);
+        let definition = named(&mut r, definition);
+        assert_eq!(read(&mut r, e, own), id(&r, definition), "{usage}.{own}");
+        // A constraint is no action, so it has no action definition.
+        let listed: &[&str] = if usage == "Kinds::small" {
+            &["type", "definition", "behavior", "occurrenceDefinition"]
+        } else {
+            &["type", "definition", "behavior", "actionDefinition"]
+        };
+        for property in listed {
+            assert_eq!(
+                read(&mut r, e, property),
+                serde_json::json!([id(&r, definition)]),
+                "{usage}.{property}"
+            );
+        }
+    }
+    // A flow's definitions are its interactions, the library's base flow
+    // among them where it is connected.
+    let feed = named(&mut r, "Kinds::Car::feed");
+    let definitions = read(&mut r, feed, "flowDefinition");
+    assert_eq!(definitions, ids(&mut r, &["Kinds::Pipe", "Flows::Flow"]));
+    for property in ["type", "definition", "behavior", "interaction"] {
+        assert_eq!(read(&mut r, feed, property), definitions, "{property}");
+    }
+
+    // A type that is not of the kind the property declares refuses: an
+    // action typed by a part definition has no action definition.
+    let wrong = named(&mut r, "Kinds::wrong");
+    for property in ["actionDefinition", "type", "definition"] {
+        assert!(
+            matches!(
+                r.property(wrong, property),
+                Err(PropertyError::InvalidValue(_))
+            ),
+            "{property}: {:?}",
+            r.property(wrong, property)
+        );
+    }
+    // Two definitions where the property holds at most one refuse too.
+    let two = named(&mut r, "Kinds::two");
+    assert!(matches!(
+        r.property(two, "calculationDefinition"),
+        Err(PropertyError::InvalidValue(_))
+    ));
+    // A verification case's definitions subset its case definitions, so
+    // where those are refused (a plain case definition beside the base
+    // verification case, or two definitions) they are refused with them.
+    for path in ["Kinds::loose", "Kinds::mixed"] {
+        let e = named(&mut r, path);
+        for property in ["caseDefinition", "verificationCaseDefinition"] {
+            assert!(
+                matches!(r.property(e, property), Err(PropertyError::InvalidValue(_))),
+                "{path}.{property}: {:?}",
+                r.property(e, property)
+            );
+        }
+    }
+    // An enumerated value's typing by its enumeration is not certified.
+    let red = named(&mut r, "Kinds::Color::red");
+    for property in ["enumerationDefinition", "type", "definition"] {
+        assert!(r.property(red, property).is_err(), "{property}");
+    }
+    // Not answered below the closure level with the implied heritage.
+    r.set_closure_policy(ClosurePolicy::Passthrough);
+    let drive = named(&mut r, "Kinds::drive");
+    assert_eq!(
+        r.property(drive, "actionDefinition"),
+        Err(PropertyError::Approximate)
+    );
+}
+
+#[test]
+fn a_behavioral_definition_lists_its_usages_of_each_kind() {
+    let mut r = model_of(
+        "kinds.sysml",
+        BEHAVIORAL,
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // The actions of an action definition are its features that are
+    // action usages, states and calculations among them, in feature order
+    // with the inherited ones after its own.
+    let drive = named(&mut r, "Kinds::Drive");
+    let actions = read(&mut r, drive, "action");
+    assert_eq!(
+        own_names_in(&mut r, &actions, "Kinds::"),
+        [
+            "Kinds::Drive::accelerate",
+            "Kinds::Drive::cruising",
+            "Kinds::Drive::effort"
+        ]
+    );
+    let features = read(&mut r, drive, "feature");
+    let features = features.as_array().unwrap();
+    let mut expected = Vec::new();
+    for feature in features {
+        let e = r.element_by_id(feature["@id"].as_str().unwrap()).unwrap();
+        if is_a(&r, e, "ActionUsage") {
+            expected.push(feature.clone());
+        }
+    }
+    assert_eq!(actions, serde_json::Value::Array(expected));
+    assert!(actions.as_array().unwrap().len() > 3, "inherited ones too");
+    // The states of a state definition are its actions that are states.
+    let mode = named(&mut r, "Kinds::Mode");
+    let states = read(&mut r, mode, "state");
+    assert_eq!(
+        own_names_in(&mut r, &states, "Kinds::"),
+        ["Kinds::Mode::idle"]
+    );
+    let actions = read(&mut r, mode, "action");
+    assert_eq!(
+        own_names_in(&mut r, &actions, "Kinds::"),
+        ["Kinds::Mode::idle", "Kinds::Mode::warm"]
+    );
+    // The calculations of a calculation definition likewise.
+    let outer = named(&mut r, "Kinds::Outer");
+    let calculations = read(&mut r, outer, "calculation");
+    assert_eq!(
+        own_names_in(&mut r, &calculations, "Kinds::"),
+        ["Kinds::Outer::inner"]
+    );
+    // Not declared on a definition of another kind.
+    assert_eq!(r.property(drive, "state"), Err(PropertyError::NotDeclared));
+}
+
+#[test]
+fn kernel_behaviors_flows_and_associations_answer_the_same_properties() {
+    let mut r = model_of(
+        "kernel.kerml",
+        "package K {
+            interaction Talk;
+            class C { feature a; feature b; flow plain from a to b; flow spoken : Talk from a to b; step s; }
+            behavior B { in x; step t; }
+            assoc Pair { end feature p; end feature q; }
+        }",
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // A flow's interactions redefine its types, its behaviors and its
+    // associations: the base transfer, after any written one.
+    let plain = named(&mut r, "K::C::plain");
+    let spoken = named(&mut r, "K::C::spoken");
+    let base = ids(&mut r, &["Transfers::FlowTransfer"]);
+    let both = ids(&mut r, &["K::Talk", "Transfers::FlowTransfer"]);
+    for property in ["interaction", "type", "behavior", "association"] {
+        assert_eq!(read(&mut r, plain, property), base, "{property}");
+        assert_eq!(read(&mut r, spoken, property), both, "{property}");
+    }
+    // A behavior's parameters and an association's ends.
+    let behavior = named(&mut r, "K::B");
+    assert_eq!(
+        read(&mut r, behavior, "parameter"),
+        ids(&mut r, &["K::B::x"])
+    );
+    let step = named(&mut r, "K::C::s");
+    assert_eq!(read(&mut r, step, "parameter"), serde_json::json!([]));
+    let pair = named(&mut r, "K::Pair");
+    let ends = ids(&mut r, &["K::Pair::p", "K::Pair::q"]);
+    assert_eq!(read(&mut r, pair, "associationEnd"), ends);
+    assert_eq!(read(&mut r, pair, "endFeature"), ends);
+}
+
+const CASES: &str = "package Roles {
+    private import ScalarValues::*;
+    part def Wheel;
+    part def Person;
+    port def Fuel;
+    concern def Worry { stakeholder who : Person; }
+    requirement def Safe {
+        subject car : Wheel;
+        actor driver : Person;
+        actor passenger : Person;
+        stakeholder owner : Person;
+        frame concern worry : Worry;
+        require constraint { true }
+    }
+    requirement safe : Safe;
+    requirement def Bare { subject car : Wheel; }
+    case def Trial { subject s : Wheel; actor tester : Person; objective goal; }
+    case trial : Trial;
+    case def Later :> Trial { objective better; }
+    analysis def Study { subject s : Wheel; return r : Real; 1.5 }
+    analysis study : Study;
+    analysis def Empty { subject s : Wheel; }
+    calc def Twice { in v : Integer; return : Integer; v * 2 }
+    connection def Mount { end part hub : Wheel; end part rim : Wheel; end part spare : Wheel; }
+    interface def Socket { end port supply : Fuel; end port demand : ~Fuel; }
+}";
+
+#[test]
+fn members_selected_by_their_membership_kind_answer_with_the_feature_memberships() {
+    let mut r = model_of(
+        "roles.sysml",
+        CASES,
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // A requirement's actors, stakeholders and framed concerns are the
+    // members its feature memberships of each kind own, in order, and a
+    // usage has its definition's.
+    for path in ["Roles::Safe", "Roles::safe"] {
+        let e = named(&mut r, path);
+        assert_eq!(
+            read(&mut r, e, "actorParameter"),
+            ids(&mut r, &["Roles::Safe::driver", "Roles::Safe::passenger"]),
+            "{path}"
+        );
+        assert_eq!(
+            read(&mut r, e, "stakeholderParameter"),
+            ids(&mut r, &["Roles::Safe::owner"]),
+            "{path}"
+        );
+    }
+    let safe = named(&mut r, "Roles::Safe");
+    assert_eq!(
+        read(&mut r, safe, "framedConcern"),
+        ids(&mut r, &["Roles::Safe::worry"])
+    );
+    // The framed concerns subset the required constraints, which are the
+    // receiver's own, while the rule selects from every feature
+    // membership: a concern the receiver inherits is refused, not listed
+    // beside required constraints that leave it out.
+    let usage = named(&mut r, "Roles::safe");
+    assert_eq!(
+        read(&mut r, usage, "requiredConstraint"),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        r.property(usage, "framedConcern"),
+        Err(PropertyError::Approximate)
+    );
+    for property in ["actorParameter", "stakeholderParameter", "framedConcern"] {
+        assert_eq!(
+            read(&mut r, safe, property),
+            derived(&mut r, safe, property),
+            "{property}"
+        );
+    }
+    // None where none is declared.
+    let bare = named(&mut r, "Roles::Bare");
+    for property in ["actorParameter", "stakeholderParameter", "framedConcern"] {
+        assert_eq!(read(&mut r, bare, property), serde_json::json!([]));
+    }
+    // A case's actors, and its objective: the first, so its own before
+    // the one it inherits.
+    for path in ["Roles::Trial", "Roles::trial"] {
+        let e = named(&mut r, path);
+        assert_eq!(
+            read(&mut r, e, "actorParameter"),
+            ids(&mut r, &["Roles::Trial::tester"]),
+            "{path}"
+        );
+        let goal = named(&mut r, "Roles::Trial::goal");
+        assert_eq!(read(&mut r, e, "objectiveRequirement"), id(&r, goal));
+    }
+    let later = named(&mut r, "Roles::Later");
+    let better = named(&mut r, "Roles::Later::better");
+    assert_eq!(read(&mut r, later, "objectiveRequirement"), id(&r, better));
+    // An analysis case's result expression, inherited by a usage; null
+    // where the case has none.
+    let study = named(&mut r, "Roles::Study");
+    let expression = read(&mut r, study, "resultExpression");
+    let e = r
+        .element_by_id(expression["@id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(r.element_type(e), "LiteralRational");
+    assert_eq!(expression, derived(&mut r, study, "resultExpression"));
+    // It subsets the owned features, so the one a usage inherits is
+    // refused for the same reason.
+    let usage = named(&mut r, "Roles::study");
+    assert_eq!(
+        r.property(usage, "resultExpression"),
+        Err(PropertyError::Approximate)
+    );
+    let empty = named(&mut r, "Roles::Empty");
+    assert_eq!(
+        read(&mut r, empty, "resultExpression"),
+        serde_json::Value::Null
+    );
+    // A function's expressions are its features that are expressions.
+    let twice = named(&mut r, "Roles::Twice");
+    let expressions = read(&mut r, twice, "expression");
+    let features = read(&mut r, twice, "feature");
+    let mut expected = Vec::new();
+    for feature in features.as_array().unwrap() {
+        let e = r.element_by_id(feature["@id"].as_str().unwrap()).unwrap();
+        if is_a(&r, e, "Expression") {
+            expected.push(feature.clone());
+        }
+    }
+    assert!(!expected.is_empty());
+    assert_eq!(expressions, serde_json::Value::Array(expected));
+    // Not answered below the closure level with the implied heritage.
+    r.set_closure_policy(ClosurePolicy::Passthrough);
+    assert_eq!(
+        r.property(safe, "actorParameter"),
+        Err(PropertyError::Approximate)
+    );
+}
+
+#[test]
+fn an_associations_types_are_the_types_of_its_ends() {
+    let mut r = model_of(
+        "roles.sysml",
+        CASES,
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // Every end's types in end order, repeats kept; the source is the
+    // first and the targets the rest, each once.
+    let mount = named(&mut r, "Roles::Mount");
+    let wheel = named(&mut r, "Roles::Wheel");
+    let wheel = id(&r, wheel);
+    assert_eq!(
+        read(&mut r, mount, "relatedType"),
+        serde_json::json!([wheel, wheel, wheel])
+    );
+    assert_eq!(read(&mut r, mount, "sourceType"), wheel);
+    assert_eq!(
+        read(&mut r, mount, "targetType"),
+        serde_json::json!([wheel])
+    );
+    for property in ["relatedType", "sourceType", "targetType"] {
+        assert_eq!(
+            read(&mut r, mount, property),
+            derived(&mut r, mount, property),
+            "{property}"
+        );
+    }
+    // A conjugated end has the conjugated port definition.
+    let socket = named(&mut r, "Roles::Socket");
+    let related = read(&mut r, socket, "relatedType");
+    let related = related.as_array().unwrap();
+    assert_eq!(related.len(), 2);
+    let fuel = named(&mut r, "Roles::Fuel");
+    assert_eq!(related[0], id(&r, fuel));
+    let conjugate = r
+        .element_by_id(related[1]["@id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(r.element_type(conjugate), "ConjugatedPortDefinition");
+    assert_eq!(read(&mut r, socket, "sourceType"), related[0]);
+    assert_eq!(
+        read(&mut r, socket, "targetType"),
+        serde_json::json!([related[1]])
+    );
+}
+
+const FLOWS_AND_VIEWS: &str = "package Reads {
+    part def Person;
+    port def Fuel { out attribute level; }
+    part def Tank { port outlet : Fuel; }
+    part def Engine { port inlet : ~Fuel; }
+    part def Car {
+        part tank : Tank;
+        part engine : Engine;
+        flow feed from tank.outlet.level to engine.inlet.level;
+        message notice of Person;
+    }
+    rendering def Table;
+    rendering table : Table;
+    view def Sheet { render table; }
+    view sheet : Sheet;
+    view def Blank;
+    view def Later :> Sheet;
+    concern def Worry { stakeholder who : Person; stakeholder also : Person; }
+    concern def Doubt { stakeholder asker : Person; }
+    viewpoint def Angle {
+        frame concern worry : Worry;
+        frame concern doubt : Doubt;
+        frame concern another : Worry;
+    }
+    viewpoint angle : Angle;
+    viewpoint def Idle;
+}";
+
+/// A flow's `sourceOutputFeature` and `targetInputFeature`, a view's
+/// `viewRendering` and a viewpoint's `viewpointStakeholder` are read from
+/// lists the checked reader already certifies, and agree with the
+/// compatibility reader.
+#[test]
+fn flow_end_features_a_views_rendering_and_a_viewpoints_stakeholders_answer() {
+    let mut r = model_of(
+        "reads.sysml",
+        FLOWS_AND_VIEWS,
+        ClosurePolicy::Closure {
+            include_implied: true,
+        },
+    );
+    // The first owned feature of the flow's first and of its second end.
+    let feed = named(&mut r, "Reads::Car::feed");
+    for property in ["sourceOutputFeature", "targetInputFeature"] {
+        let value = read(&mut r, feed, property);
+        assert!(value.is_object(), "{property}: {value}");
+        assert_eq!(value, derived(&mut r, feed, property), "{property}");
+    }
+    assert_ne!(
+        read(&mut r, feed, "sourceOutputFeature"),
+        read(&mut r, feed, "targetInputFeature")
+    );
+    // A message has no ends, so neither.
+    let notice = named(&mut r, "Reads::Car::notice");
+    for property in ["sourceOutputFeature", "targetInputFeature"] {
+        assert_eq!(read(&mut r, notice, property), serde_json::Value::Null);
+    }
+
+    // The rendering a view's first rendering membership references, on the
+    // definition, on a usage and a definition that inherit it, and none
+    // where none is declared.
+    let table = named(&mut r, "Reads::table");
+    let table = id(&r, table);
+    for path in ["Reads::Sheet", "Reads::sheet", "Reads::Later"] {
+        let view = named(&mut r, path);
+        assert_eq!(read(&mut r, view, "viewRendering"), table, "{path}");
+        assert_eq!(
+            read(&mut r, view, "viewRendering"),
+            derived(&mut r, view, "viewRendering"),
+            "{path}"
+        );
+    }
+    let blank = named(&mut r, "Reads::Blank");
+    assert_eq!(
+        read(&mut r, blank, "viewRendering"),
+        serde_json::Value::Null
+    );
+
+    // The stakeholders of every framed concern, in order.
+    let angle = named(&mut r, "Reads::Angle");
+    assert_eq!(
+        read(&mut r, angle, "viewpointStakeholder"),
+        ids(
+            &mut r,
+            &[
+                "Reads::Worry::who",
+                "Reads::Worry::also",
+                "Reads::Doubt::asker"
+            ]
+        )
+    );
+    let idle = named(&mut r, "Reads::Idle");
+    assert_eq!(
+        read(&mut r, idle, "viewpointStakeholder"),
+        serde_json::json!([])
+    );
+    // A viewpoint that only inherits its framed concerns has them refused,
+    // and its stakeholders with them.
+    let usage = named(&mut r, "Reads::angle");
+    assert_eq!(
+        r.property(usage, "framedConcern"),
+        Err(PropertyError::Approximate)
+    );
+    assert_eq!(
+        r.property(usage, "viewpointStakeholder"),
+        Err(PropertyError::Approximate)
     );
 }

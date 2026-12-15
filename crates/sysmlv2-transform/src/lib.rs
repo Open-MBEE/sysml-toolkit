@@ -221,6 +221,16 @@ fn parse_unit_source(name: &str, text: &str) -> sysmlv2_syntax::parser::Parse {
     }
 }
 
+/// Parse a probe an edit builds around the text it was given, in KerML or
+/// in SysML as the unit the text goes to is written.
+fn parse_probe(kerml: bool, text: &str) -> sysmlv2_syntax::parser::Parse {
+    if kerml {
+        parse_kerml_source(text)
+    } else {
+        parse_source(text)
+    }
+}
+
 fn syntax_validation(unit_name: &str, text: &str) -> Vec<Diagnostic> {
     let parse = parse_unit_source(unit_name, text);
     sysmlv2_syntax::check::validate(&parse.unit)
@@ -2491,7 +2501,14 @@ impl Session {
     /// `unit_names[i]` names the i-th document (payloads that carry
     /// their unit structure — binary interchange — restore the model's
     /// original file layout this way). Documents past the list fall
-    /// back to the usual naming.
+    /// back to the usual naming. A given name also says which notation
+    /// its document is written in: the lift writes KerML for a name
+    /// ending `.kerml` and SysML for one ending `.sysml` (without regard
+    /// to case) and chooses by the document for any other name, and the
+    /// lifted text is then read as any unit's is, KerML under a `.kerml`
+    /// name and SysML under every other. A document that cannot be
+    /// written in the notation its name says is refused, so a KerML
+    /// document needs a `.kerml` name.
     pub fn from_interchange_json_named(
         value: &serde_json::Value,
         lib: Option<&Library>,
@@ -2769,6 +2786,27 @@ impl Session {
     /// [`sysmlv2_cbor::FLAG_EXPLICIT_IDS`], and id elision is refused.
     pub fn has_explicit_ids(&self) -> bool {
         !self.explicit_ids.is_empty()
+    }
+
+    /// The session's **explicit ids** as `(derived, given)` pairs, sorted:
+    /// for every element whose loaded document carried an id other than
+    /// the one this toolkit derives, the derived id — the id a session
+    /// opened over [`Self::units`] (the same texts under the same names)
+    /// gives the element — and the given id the session keeps for it.
+    /// Elements whose given id is the derived one are not listed, so a
+    /// session over text, or over a document this toolkit emitted, has
+    /// none. This is the relation a host needs to read what a session
+    /// over the lifted text answers (diagrams, a re-read after an edit of
+    /// the text) under the document's ids. An edit keeps an entry while
+    /// its element keeps its derived id and its metaclass (IDS.md).
+    pub fn explicit_ids(&self) -> Vec<(Uuid, Uuid)> {
+        let mut pairs: Vec<(Uuid, Uuid)> = self
+            .explicit_ids
+            .iter()
+            .map(|(derived, (given, _))| (*derived, *given))
+            .collect();
+        pairs.sort_unstable();
+        pairs
     }
 
     /// Non-fatal problems from lifting interchange JSON (empty for
@@ -3732,11 +3770,9 @@ impl Session {
     /// The shortest spelling of `target` that resolves to it from
     /// inside `context`'s declaration — what a generated expression
     /// (a value set from a UI, say) should write instead of the full
-    /// qualified name. The resolution scope is borrowed from a
-    /// reference site inside the context's member extent (its typing;
-    /// every typed feature has one); a context with no recorded sites
-    /// falls back to the full qualified name. Same suffix discipline
-    /// as [`Self::minimize_qualifications`], without any rewriting.
+    /// qualified name. Use the enclosing declaration scope. References
+    /// inside a nested body may see imports unavailable in the header.
+    /// Same suffix discipline as [`Self::minimize_qualifications`].
     pub fn minimal_spelling(&mut self, context: ElementRef, target: ElementRef) -> Option<String> {
         use sysmlv2_syntax::ast::{Name, QualifiedName};
         // The lookup-name spelling: it re-resolves, where the
@@ -3744,23 +3780,28 @@ impl Session {
         // implied positional name.
         let full_qn = self.resolved.element_reference_spelling(target)?;
         let full = sysmlv2_syntax::name::respell_canonical(None, &full_qn);
-        let Some((unit, extent)) = self.resolved.member_extent(context) else {
+        if self.resolved.member_extent(context).is_none() {
             return Some(full);
-        };
-        let scope = self
-            .resolved
-            .reference_sites()
-            .iter()
-            .find(|s| s.unit == unit && s.span.start >= extent.start && s.span.end <= extent.end)
-            .map(|s| s.scope);
-        let Some(scope) = scope else {
-            return Some(full);
+        }
+        let mut owner = self.resolved.owner(context);
+        let scope = loop {
+            let Some(o) = owner else {
+                // Document namespaces share the model root scope.
+                break self.resolved.root_scope();
+            };
+            if let Some(scope) = self.resolved.element_scope(o) {
+                break scope;
+            }
+            owner = self.resolved.owner(o);
         };
         let segs = sysmlv2_syntax::name::split_canonical(&full_qn);
-        for k in 1..=segs.len() {
-            let suffix = &segs[segs.len() - k..];
+        // A local namespace may shadow even the full path. Try the
+        // global root last and verify that spelling as well.
+        for k in 1..=segs.len() + 1 {
+            let global = k > segs.len();
+            let suffix = &segs[segs.len().saturating_sub(k)..];
             let qn = QualifiedName {
-                is_global: false,
+                is_global: global,
                 segments: suffix
                     .iter()
                     .map(|v| Name {
@@ -3771,6 +3812,9 @@ impl Session {
                 span: Span::default(),
             };
             if self.resolved.resolve_in_excluding(scope, &qn, None) == Some(target) {
+                if global {
+                    return Some(format!("$::{full}"));
+                }
                 return Some(
                     suffix
                         .iter()
@@ -3780,7 +3824,7 @@ impl Session {
                 );
             }
         }
-        Some(full)
+        None
     }
 
     /// Respell every reference with the **shortest** spelling that still
@@ -5071,6 +5115,21 @@ impl<'s> Planner<'s> {
         self.src(unit).ok_or(TransformError::NotDeclared(subject))
     }
 
+    /// Whether the unit `e` is declared in is written in KerML: text an
+    /// edit gives for that place is parsed in the unit's own notation. An
+    /// element with no declaration of its own answers by the unit it
+    /// belongs to; one outside the session's units is not KerML here, and
+    /// the edit is refused for its own reason later.
+    fn in_kerml_unit(&mut self, e: ElementRef) -> bool {
+        let r = self.session.resolved();
+        let unit = r
+            .member_extent(e)
+            .map_or_else(|| r.unit_of(e), |(unit, _)| unit);
+        let first = self.session.unit_offset;
+        let count = self.session.sources.len() + self.new_units.len();
+        (first..first + count).contains(&unit) && is_kerml_unit(&self.unit_name(unit))
+    }
+
     /// Whether `unit` is a unit this batch adds — it joins the session
     /// empty at commit, after every existing unit.
     fn is_born(&self, unit: usize) -> bool {
@@ -5376,7 +5435,7 @@ impl<'s> Planner<'s> {
         // the whole of the text (`a = 3`, `a : T`, `a :>> b` are not)
         let lead = "package __p { feature :>> ";
         let probe = format!("{lead}{target}; }}");
-        let parse = parse_source(&probe);
+        let parse = parse_probe(self.in_kerml_unit(e), &probe);
         let whole = parse.diagnostics.is_empty()
             && !target.is_empty()
             && parse
@@ -5530,9 +5589,14 @@ impl<'s> Planner<'s> {
         // tokens fail here instead of at reparse — and text that would
         // reach past the clause (`T; } part def X {`, `T = 5`, `T, U`)
         // fails at all.
-        let lead = "package __p { attribute __x : ";
+        let kerml = self.in_kerml_unit(e);
+        let lead = if kerml {
+            "package __p { feature __x : "
+        } else {
+            "package __p { attribute __x : "
+        };
         let probe = format!("{lead}{ty}; }}");
-        let parse = parse_source(&probe);
+        let parse = parse_probe(kerml, &probe);
         let whole = parse.diagnostics.is_empty()
             && probe_body(&parse.unit)
                 .and_then(|body| match body {
@@ -5605,9 +5669,10 @@ impl<'s> Planner<'s> {
         Ok(())
     }
 
-    /// Refuse member text that does not parse; otherwise say what its
-    /// members ask of where they land.
-    fn validate_member_text(text: &str) -> Result<Arrival, TransformError> {
+    /// Refuse member text that does not parse in the notation of the unit
+    /// it is written into; otherwise say what its members ask of where they
+    /// land.
+    fn validate_member_text(text: &str, kerml: bool) -> Result<Arrival, TransformError> {
         let refuse = |message: String| TransformError::InvalidMember {
             text: text.to_string(),
             message,
@@ -5618,7 +5683,7 @@ impl<'s> Planner<'s> {
             return Err(refuse(why.to_string()));
         }
         let probe = format!("package __p {{ {text} }}");
-        let parse = parse_source(&probe);
+        let parse = parse_probe(kerml, &probe);
         if !parse.diagnostics.is_empty() {
             return Err(refuse(parse.diagnostics[0].message.clone()));
         }
@@ -5633,7 +5698,7 @@ impl<'s> Planner<'s> {
         text: &str,
         index: Option<usize>,
     ) -> Result<(), TransformError> {
-        let arrival = Self::validate_member_text(text)?;
+        let arrival = Self::validate_member_text(text, self.in_kerml_unit(owner))?;
         let r = self.session.resolved();
         let Some((unit, extent)) = r.member_extent(owner) else {
             // A unit's root namespace has no declaration of its own:
@@ -5748,7 +5813,7 @@ impl<'s> Planner<'s> {
     }
 
     fn plan_insert_top(&mut self, unit_name: &str, text: &str) -> Result<(), TransformError> {
-        Self::validate_member_text(text)?;
+        Self::validate_member_text(text, is_kerml_unit(unit_name))?;
         let unit = self
             .unit_by_name(unit_name)
             .ok_or_else(|| TransformError::UnknownUnit(unit_name.to_string()))?;
@@ -6063,7 +6128,7 @@ impl<'s> Planner<'s> {
             return Err(refuse(why.to_string()));
         }
         let probe = format!("package __p {{\n{text}\n}}");
-        let parse = parse_source(&probe);
+        let parse = parse_probe(self.in_kerml_unit(e), &probe);
         if !parse.diagnostics.is_empty() {
             return Err(refuse(parse.diagnostics[0].message.clone()));
         }
@@ -6198,20 +6263,35 @@ impl<'s> Planner<'s> {
             .resolved()
             .element_reference_spelling(to)
             .ok_or(TransformError::AnonymousTarget(to))?;
-        let last_len = qn.rsplit("::").next().unwrap_or(&qn).len() as u32;
+        // The site is verified against the target's qualified name, which
+        // is what a resolved reference is read back as: the spelling quotes
+        // a segment that is a reserved word (`Q::'typed'`), the qualified
+        // name does not (`Q::typed`), and the two are one name.
+        let expected = self
+            .session
+            .resolved()
+            .element_qualified_name(to)
+            .unwrap_or_else(|| qn.clone());
+        // The lookup name is one segment even when it contains `::`.
+        let leaf = self
+            .session
+            .resolved()
+            .element_lookup_name(to)
+            .ok_or(TransformError::AnonymousTarget(to))?;
+        let last_len = spell_name(&leaf).len() as u32;
         self.consumed.push((site.unit, site.span));
         self.released_identity_ranges.push((site.unit, site.span));
         self.splices.push(Splice {
             unit: site.unit,
             start: site.span.start,
             end: site.span.end,
-            text: qn.clone(),
             expects: vec![SpliceExpect {
                 offset: qn.len() as u32 - last_len,
                 len: last_len,
-                qn,
+                qn: expected,
                 new_leaf: false,
             }],
+            text: qn,
         });
         Ok(())
     }

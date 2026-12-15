@@ -2157,7 +2157,12 @@ pub(crate) fn evaluate_member_of(
 /// add up without bound; exact numbers are refused past
 /// [`crate::rational::MAX_BITS`]. The limits are far above anything a
 /// model's feature values or a document's query tags legitimately need.
-pub const MAX_STEPS: usize = 10_000_000;
+///
+/// The derivations behind the checked reads (type inputs, member lists,
+/// provider completeness) charge the same step count, and a first read
+/// on a model with the standard library spends most of it on the
+/// library: about 9.2 million steps.
+pub const MAX_STEPS: usize = 12_000_000;
 /// The most elements a range (`a..b`) materializes.
 pub const MAX_SEQUENCE: usize = 1_000_000;
 /// The longest string (in bytes) an operation produces.

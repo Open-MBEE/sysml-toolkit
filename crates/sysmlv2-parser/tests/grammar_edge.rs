@@ -419,3 +419,26 @@ fn trailing_result_expressions() {
     sysml_ok("package P { calc def C { in x : R; public x + 1 } }");
     sysml_ok("package P { constraint def K { private 1 > 0 } }");
 }
+
+// ---- a unary operator applied to a unary expression ----
+
+#[test]
+fn a_nested_unary_operand_keeps_its_parentheses() {
+    // The operand of a unary operator is an extent expression, so a unary
+    // operand is written in parentheses, and the formatter keeps them.
+    for value in [
+        "-(-x)",
+        "+(-x)",
+        "~(~x)",
+        "-(~x)",
+        "not (not b)",
+        "-(-(-x))",
+        "-(-1)",
+        "1 - (-(-x))",
+    ] {
+        sysml_ok(&format!("package P {{ attribute a = {value}; }}"));
+        kerml_ok(&format!("package P {{ feature a = {value}; }}"));
+    }
+    let formatted = format_source("package P { attribute a = -(-x); }", Dialect::Sysml).unwrap();
+    assert!(formatted.contains("= -(-x);"), "{formatted}");
+}

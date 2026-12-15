@@ -382,10 +382,14 @@ fn semantic_incompleteness_does_not_masquerade_as_a_depth_cut() {
     r.set_closure_policy(ClosurePolicy::Closure {
         include_implied: true,
     });
-    assert_eq!(
+    // The ends read as the association's, and refuse for what is missing:
+    // the cycle leaves no complete provider.
+    assert!(matches!(
         r.derived_exact(a, "endFeature"),
-        Err(sysmlv2_parser::json::PropertyError::Approximate)
-    );
+        Err(sysmlv2_parser::json::PropertyError::IncompleteTypeFeatures(
+            _
+        ))
+    ));
     assert!(r.to_full_json_strict().is_err());
     let policy = sysmlv2_parser::full::EmissionPolicy {
         closures: ClosurePolicy::Closure {

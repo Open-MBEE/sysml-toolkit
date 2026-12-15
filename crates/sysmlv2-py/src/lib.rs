@@ -588,23 +588,68 @@ impl Session {
     /// payload the way Flexo MMS returns it, deriving the
     /// `owningRelationship` and `owningRelatedElement` it omits from the
     /// owners' `ownedRelationship` and `ownedRelatedElement`; without it
-    /// such a payload is refused.
+    /// such a payload is refused. `unit_names` names the lifted units:
+    /// the i-th name for the i-th document, one name for every document
+    /// (see `explicit_ids`); an empty or repeated name, or a list with
+    /// more or fewer names than documents, is refused. A name also says
+    /// which notation its document is written in, as for a unit of text:
+    /// a name ending `.kerml` (in any case) KerML, any other name SysML.
+    /// A document that cannot be written in that notation is refused, so
+    /// a KerML document needs a `.kerml` name. The documents are the
+    /// payload's root namespaces when every element is owned under one of
+    /// them, else the payload is one document; the list's length is
+    /// checked once the payload has lifted.
     #[staticmethod]
-    #[pyo3(signature = (json, lib = None, flexo = false))]
-    fn from_interchange_json(json: &str, lib: Option<&str>, flexo: bool) -> PyResult<Session> {
+    #[pyo3(signature = (json, lib = None, flexo = false, unit_names = None))]
+    fn from_interchange_json(
+        json: &str,
+        lib: Option<&str>,
+        flexo: bool,
+        unit_names: Option<Vec<String>>,
+    ) -> PyResult<Session> {
         let mut value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| refused(e.to_string()))?;
         if flexo {
             value = sysmlv2_transform::unwrap_flexo(value).map_err(|e| refused(e.to_string()))?;
         }
-        Ok(Session {
-            inner: TSession::from_interchange_json_with_library(
-                &value,
-                lib.map(std::path::Path::new),
-            )
-            .map_err(failed)?,
-            gen: 0,
-        })
+        let unit_names = unit_names.unwrap_or_default();
+        if let Some(i) = unit_names.iter().position(String::is_empty) {
+            return Err(refused(format!("unit name {i} is empty")));
+        }
+        // The unit name prefixes every derived id: two units under one
+        // name would share ids.
+        if let Some(i) = (1..unit_names.len()).find(|&i| unit_names[..i].contains(&unit_names[i])) {
+            return Err(refused(format!(
+                "unit name {i} repeats \"{}\"",
+                unit_names[i]
+            )));
+        }
+        let lib = lib.map(|dir| sysmlv2_transform::Library::dir(std::path::Path::new(dir)));
+        let inner = TSession::from_interchange_json_named(&value, lib.as_ref(), &unit_names)
+            .map_err(failed)?;
+        // The session's units are the documents: a list that names only
+        // some of them, or more than there are, is refused.
+        let documents = inner.units().count();
+        if !unit_names.is_empty() && unit_names.len() != documents {
+            return Err(refused(format!(
+                "unit names must name every document: {} name(s) for {documents} document(s)",
+                unit_names.len()
+            )));
+        }
+        Ok(Session { inner, gen: 0 })
+    }
+
+    /// The ids the loaded document carried where they differ from the ids
+    /// this toolkit derives, as sorted `(derived_id, given_id)` pairs
+    /// (empty for a session over text): the derived id is the one a
+    /// session over the same unit texts and names gives the element, the
+    /// given id the one this session exports.
+    fn explicit_ids(&self) -> Vec<(String, String)> {
+        self.inner
+            .explicit_ids()
+            .into_iter()
+            .map(|(derived, given)| (derived.to_string(), given.to_string()))
+            .collect()
     }
 
     /// Open a session over a compact-form CBOR payload (`bytes`) — the

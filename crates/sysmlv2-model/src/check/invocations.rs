@@ -83,20 +83,29 @@ pub(super) fn validate(r: &mut ResolvedModel, model: &Model) -> Vec<(usize, Diag
                     }
                 };
                 let message = if !params.contains(&name) {
-                    Some(format!(
-                        "invocation of `{}` names unknown parameter `{name}`",
-                        qn.to_display_string()
+                    Some((
+                        "validateInvocationExpressionParameterRedefinition",
+                        format!(
+                            "invocation of `{}` names unknown parameter `{name}`",
+                            qn.to_display_string()
+                        ),
                     ))
                 } else if !bound.insert(name.clone()) {
-                    Some(format!(
-                        "invocation of `{}` binds parameter `{name}` more than once",
-                        qn.to_display_string()
+                    Some((
+                        "validateInvocationExpressionNoDuplicateParameterRedefinition",
+                        format!(
+                            "invocation of `{}` binds parameter `{name}` more than once",
+                            qn.to_display_string()
+                        ),
                     ))
                 } else {
                     None
                 };
-                if let Some(message) = message {
-                    out.push((unit, Diagnostic::warning(arg.value.span, message)));
+                if let Some((rule, message)) = message {
+                    out.push((
+                        unit,
+                        Diagnostic::warning(arg.value.span, message).with_code(rule),
+                    ));
                     invalid = true;
                 }
             }

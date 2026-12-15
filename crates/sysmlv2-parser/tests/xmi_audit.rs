@@ -119,10 +119,14 @@ fn semantic_findings_carry_the_rule_they_report() {
                 .map(|(_, rule)| rule)
                 .filter(|rule| rule.starts_with("validate"));
             let Some(spelled) = spelled else {
-                assert!(
-                    d.code.is_none(),
-                    "{name}: a finding naming no rule carries a code: {d:?}"
-                );
+                // A message that spells no rule may still carry one, and
+                // then it is a pinned, registered rule.
+                if let Some(code) = d.code {
+                    assert!(
+                        rules.contains(code) && implemented.contains(code),
+                        "{name}: code `{code}` is not a pinned, registered rule: {d:?}"
+                    );
+                }
                 continue;
             };
             let code = d
@@ -363,4 +367,49 @@ fn full_form_stays_within_xmi_closures() {
         report.is_empty(),
         "full-form keys outside the XMI closure:\n{report}"
     );
+}
+
+/// Findings whose message spells no rule, or spells it at the front,
+/// carry the rule in the field too: the context checks on a parsed unit,
+/// and the semantic checks that predate the `[rule]` suffix.
+#[test]
+fn findings_that_spell_no_rule_still_carry_it() {
+    let source = "package P {
+        requirement def R { subject a; subject b; }
+        calc def C { actor x; return r; }
+        part def D { part y; part y; }
+        part def K;
+        part k { @K; }
+        attribute n = 1.5;
+        part w[n];
+        calc def F { in x; return r; }
+        attribute z = F(x = 1, x = 2);
+    }";
+    let rules = pinned_rules();
+    let mut model = Model::new();
+    let parse = model.add_source("rules.sysml", source);
+    assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+    let unit = sysmlv2_parser::parser::parse_source(source).unit;
+    let mut codes: Vec<&str> = sysmlv2_parser::check::validate(&unit)
+        .iter()
+        .chain(
+            sysmlv2_parser::check::validate_semantics(&model)
+                .iter()
+                .map(|(_, d)| d),
+        )
+        .map(|d| d.code.unwrap_or_else(|| panic!("no rule on {d:?}")))
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [
+            "validateActorMembershipOwningType",
+            "validateInvocationExpressionNoDuplicateParameterRedefinition",
+            "validateMetadataFeatureMetaclass",
+            "validateMultiplicityRangeBoundResultTypes",
+            "validateNamespaceDistinguishibility",
+            "validateRequirementDefinitionOnlyOneSubject",
+        ]
+    );
+    assert!(codes.iter().all(|code| rules.contains(*code)));
 }

@@ -136,7 +136,8 @@ pub(super) fn validate(r: &mut ResolvedModel, model: &Model) -> Vec<(usize, Diag
                         qn.to_display_string(),
                         target_ty
                     ),
-                ),
+                )
+                .with_code("validateMetadataFeatureMetaclass"),
             ));
         } else if metadata_typing_count.get(owner).copied().unwrap_or(0) > 1
             && !metadata_first_typing.insert(*owner)
@@ -409,7 +410,8 @@ pub(super) fn validate(r: &mut ResolvedModel, model: &Model) -> Vec<(usize, Diag
                         format!(
                             "connector with {ends} ends specializes a binary connector (a binary connector cannot have more than two ends)"
                         ),
-                    ),
+                    )
+                    .with_code("validateConnectorBinarySpecialization"),
                 ));
             }
         }

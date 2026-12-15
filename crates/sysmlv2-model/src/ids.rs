@@ -160,7 +160,7 @@ pub fn derive_ids_of(
     graph: &impl IdGraph,
     external_name: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<Option<Uuid>>, IdError> {
-    Ok(walk(graph, external_name, None, Paths::Discard)?.0)
+    Ok(walk(graph, external_name, None, None)?.0)
 }
 
 /// Per element of `compact` (payload order): the ownership path that
@@ -174,7 +174,144 @@ pub fn segment_paths(
     compact: &Value,
     external_name: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<Option<(usize, String)>>, IdError> {
-    Ok(walk(&ValueGraph::new(compact)?, external_name, None, Paths::Keep)?.1)
+    let mut keys = PathKeys::new();
+    Ok(segment_path_keys(compact, external_name, &mut keys)?
+        .into_iter()
+        .map(|path| path.map(|(root, key)| (root, keys.spell(key))))
+        .collect())
+}
+
+/// [`segment_paths`], each chain as its key in `keys` instead of its
+/// text. Two chains have one key exactly when they have the same
+/// segments, whichever payload they were walked in, so payloads walked
+/// into the same `keys` pair by key. A chain's text is as long as the
+/// element is deeply owned, and a comma list nests one pair per value:
+/// pairing by text costs the square of such a list's length.
+pub fn segment_path_keys(
+    compact: &Value,
+    external_name: &dyn Fn(&str) -> Option<String>,
+    keys: &mut PathKeys,
+) -> Result<Vec<Option<(usize, PathKey)>>, IdError> {
+    Ok(walk(&ValueGraph::new(compact)?, external_name, None, Some(keys))?.1)
+}
+
+/// A segment chain of [`segment_path_keys`], as [`PathKeys`] names it.
+/// Keys of two tables are unrelated.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PathKey(u32);
+
+/// The segment chains of one or more walks, each held once as its last
+/// segment and the key of the chain before it.
+#[derive(Default)]
+pub struct PathKeys {
+    /// Each distinct segment once: chains are made of few (`e0`, `r1`, `m`,
+    /// the names).
+    segments: Vec<Box<str>>,
+    segment_index: HashMap<Box<str>, u32>,
+    /// Per key: the chain before it and its last segment. The empty chain
+    /// is key zero and has neither.
+    links: Vec<(PathKey, u32)>,
+    index: HashMap<(PathKey, u32), PathKey>,
+}
+
+impl PathKeys {
+    /// The empty chain: a root's.
+    pub const ROOT: PathKey = PathKey(0);
+
+    /// No chains but the empty one.
+    #[must_use]
+    pub fn new() -> PathKeys {
+        PathKeys::default()
+    }
+
+    /// The chain `parent` extended by `seg`.
+    pub fn child(&mut self, parent: PathKey, seg: &str) -> PathKey {
+        let seg = match self.segment_index.get(seg) {
+            Some(&known) => known,
+            None => {
+                let next = u32::try_from(self.segments.len()).expect("fewer than 2^32 segments");
+                self.segments.push(seg.into());
+                self.segment_index.insert(seg.into(), next);
+                next
+            }
+        };
+        self.child_by_segment(parent, seg)
+    }
+
+    fn child_by_segment(&mut self, parent: PathKey, seg: u32) -> PathKey {
+        if let Some(&found) = self.index.get(&(parent, seg)) {
+            return found;
+        }
+        let key = PathKey(u32::try_from(self.links.len() + 1).expect("fewer than 2^32 chains"));
+        self.links.push((parent, seg));
+        self.index.insert((parent, seg), key);
+        key
+    }
+
+    /// The chain `parent` extended by `seg`, if a walk made it.
+    #[must_use]
+    pub fn find_child(&self, parent: PathKey, seg: &str) -> Option<PathKey> {
+        let seg = *self.segment_index.get(seg)?;
+        self.index.get(&(parent, seg)).copied()
+    }
+
+    fn link(&self, key: PathKey) -> Option<(PathKey, u32)> {
+        self.links.get((key.0 as usize).checked_sub(1)?).copied()
+    }
+
+    /// The chain before `key`'s last segment; `None` for the empty chain.
+    #[must_use]
+    pub fn parent(&self, key: PathKey) -> Option<PathKey> {
+        Some(self.link(key)?.0)
+    }
+
+    /// `key`'s last segment; `None` for the empty chain.
+    #[must_use]
+    pub fn segment(&self, key: PathKey) -> Option<&str> {
+        Some(&self.segments[self.link(key)?.1 as usize])
+    }
+
+    /// The chain's text: its segments joined by `/`.
+    #[must_use]
+    pub fn spell(&self, key: PathKey) -> String {
+        let mut segments = Vec::new();
+        let mut at = key;
+        while let Some((parent, seg)) = self.link(at) {
+            segments.push(&*self.segments[seg as usize]);
+            at = parent;
+        }
+        segments.reverse();
+        segments.join("/")
+    }
+
+    /// `key` with the empty chain it starts from replaced by `prefix`:
+    /// the chain of the same segments under `prefix`. `memo` holds the
+    /// chains already moved under this `prefix`, so moving every chain
+    /// of a walk costs one step per chain.
+    pub fn rebase(
+        &mut self,
+        key: PathKey,
+        prefix: PathKey,
+        memo: &mut HashMap<PathKey, PathKey>,
+    ) -> PathKey {
+        let mut pending = Vec::new();
+        let mut at = key;
+        let mut moved = loop {
+            if let Some(&known) = memo.get(&at) {
+                break known;
+            }
+            let Some((parent, seg)) = self.link(at) else {
+                break prefix;
+            };
+            pending.push((at, seg));
+            at = parent;
+        };
+        while let Some((next, seg)) = pending.pop() {
+            moved = self.child_by_segment(moved, seg);
+            memo.insert(next, moved);
+        }
+        moved
+    }
 }
 
 /// Compute the **final** id of every element of a payload whose `@id`
@@ -189,7 +326,7 @@ pub fn assign_ids(
     external_name: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<Uuid>, IdError> {
     let graph = ValueGraph::new(compact)?;
-    let derived = walk(&graph, external_name, Some(exceptions), Paths::Discard)?.0;
+    let derived = walk(&graph, external_name, Some(exceptions), None)?.0;
     derived
         .into_iter()
         .enumerate()
@@ -203,53 +340,39 @@ pub fn assign_ids(
         .collect()
 }
 
-type SegmentPaths = Vec<Option<(usize, String)>>;
+type SegmentPaths = Vec<Option<(usize, PathKey)>>;
 
-/// Whether the walk materializes segment paths. Only [`segment_paths`]
-/// reads them, and building one costs a string per element plus a copy
-/// of the parent's whole path per step — an id derivation, which every
-/// encoded payload runs, pays none of it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Paths {
-    Keep,
-    Discard,
-}
+/// The ownership paths built during a walk, when they are wanted. Only
+/// [`segment_path_keys`] reads them: an id derivation, which every
+/// encoded payload runs, keeps none.
+struct Trail<'a>(Option<(&'a mut PathKeys, SegmentPaths)>);
 
-/// The ownership paths built during a walk, when they are wanted.
-struct Trail(Option<SegmentPaths>);
-
-impl Trail {
-    fn new(n: usize, mode: Paths) -> Trail {
-        Trail((mode == Paths::Keep).then(|| vec![None; n]))
+impl<'a> Trail<'a> {
+    fn new(n: usize, keys: Option<&'a mut PathKeys>) -> Trail<'a> {
+        Trail(keys.map(|keys| (keys, vec![None; n])))
     }
 
     /// A root's path: itself, and no segments.
     fn seed(&mut self, root: usize) {
-        if let Some(paths) = self.0.as_mut() {
-            paths[root] = Some((root, String::new()));
+        if let Some((_, paths)) = self.0.as_mut() {
+            paths[root] = Some((root, PathKeys::ROOT));
         }
     }
 
     /// `child`'s path is `parent`'s extended by `seg`. A parent with no
     /// path (unreachable from any root) gives its children none either.
     fn extend(&mut self, child: usize, parent: usize, seg: &str) {
-        let Some(paths) = self.0.as_mut() else { return };
-        let Some((root, parent_path)) = &paths[parent] else {
+        let Some((keys, paths)) = self.0.as_mut() else {
             return;
         };
-        let (root, path) = (
-            *root,
-            if parent_path.is_empty() {
-                seg.to_owned()
-            } else {
-                format!("{parent_path}/{seg}")
-            },
-        );
-        paths[child] = Some((root, path));
+        let Some((root, parent_path)) = paths[parent] else {
+            return;
+        };
+        paths[child] = Some((root, keys.child(parent_path, seg)));
     }
 
     fn finish(self, n: usize) -> SegmentPaths {
-        self.0.unwrap_or_else(|| vec![None; n])
+        self.0.map_or_else(|| vec![None; n], |(_, paths)| paths)
     }
 }
 
@@ -378,7 +501,7 @@ fn walk(
     g: &impl IdGraph,
     external_name: &dyn Fn(&str) -> Option<String>,
     finals: Option<&HashMap<usize, Uuid>>,
-    keep_paths: Paths,
+    keys: Option<&mut PathKeys>,
 ) -> Result<(Vec<Option<Uuid>>, SegmentPaths), IdError> {
     let n = g.len();
     let ty = |i: usize| g.ty(i);
@@ -478,7 +601,7 @@ fn walk(
             None => g.uuid(k),
         }
     };
-    let mut paths = Trail::new(n, keep_paths);
+    let mut paths = Trail::new(n, keys);
     let mut stack: Vec<usize> = (0..n).filter(|&i| !owned.get(i)).collect();
     for &root in &stack {
         paths.seed(root);
@@ -580,5 +703,57 @@ mod vec {
         pub fn get(&self, i: usize) -> bool {
             self.0[i / 64] >> (i % 64) & 1 != 0
         }
+    }
+}
+
+#[cfg(test)]
+mod path_key_tests {
+    use super::*;
+
+    #[test]
+    fn equal_chains_have_one_key_and_spell_as_their_segments() {
+        let mut keys = PathKeys::new();
+        let a = keys.child(PathKeys::ROOT, "::P");
+        let b = keys.child(a, "r0");
+        let c = keys.child(b, "e0");
+        let again = keys.child(PathKeys::ROOT, "::P");
+        assert_eq!(keys.child(again, "r0"), b);
+        assert_ne!(keys.child(a, "r1"), b);
+        assert_eq!(keys.find_child(b, "e0"), Some(c));
+        assert_eq!(keys.find_child(b, "e1"), None);
+        assert_eq!(keys.spell(PathKeys::ROOT), "");
+        assert_eq!(keys.spell(a), "::P");
+        assert_eq!(keys.spell(c), "::P/r0/e0");
+        assert_eq!(keys.parent(c), Some(b));
+        assert_eq!(keys.parent(a), Some(PathKeys::ROOT));
+        assert_eq!(keys.parent(PathKeys::ROOT), None);
+        assert_eq!(keys.segment(c), Some("e0"));
+        assert_eq!(keys.segment(PathKeys::ROOT), None);
+    }
+
+    #[test]
+    fn a_chain_moved_under_a_prefix_is_the_prefix_and_then_its_segments() {
+        let mut keys = PathKeys::new();
+        let prefix = keys.child(PathKeys::ROOT, "::P");
+        let x = keys.child(PathKeys::ROOT, "r0");
+        let y = keys.child(x, "e0");
+        let mut memo = HashMap::new();
+        // The deeper chain first: the chain before it is moved on the way.
+        let moved = keys.rebase(y, prefix, &mut memo);
+        assert_eq!(keys.spell(moved), "::P/r0/e0");
+        assert_eq!(
+            memo.get(&x).map(|&k| keys.spell(k)).as_deref(),
+            Some("::P/r0")
+        );
+        let before = keys.parent(moved).unwrap();
+        assert_eq!(keys.rebase(x, prefix, &mut memo), before);
+        assert_eq!(keys.rebase(PathKeys::ROOT, prefix, &mut memo), prefix);
+        // A chain thousands of segments long moves without recursing.
+        let mut deep = PathKeys::ROOT;
+        for _ in 0..100_000 {
+            deep = keys.child(deep, "e0");
+        }
+        let moved = keys.rebase(deep, prefix, &mut HashMap::new());
+        assert_eq!(keys.spell(moved).len(), "::P".len() + 3 * 100_000);
     }
 }

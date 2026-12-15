@@ -92,7 +92,8 @@ pub(super) fn validate(r: &mut ResolvedModel, model: &Model) -> Vec<(usize, Diag
                     Diagnostic::error(
                         span,
                         "multiplicity bound must be a Natural number (or `*` for the upper bound)",
-                    ),
+                    )
+                    .with_code("validateMultiplicityRangeBoundResultTypes"),
                 ));
             }
         }

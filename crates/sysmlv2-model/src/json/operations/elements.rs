@@ -94,58 +94,73 @@ fn escaped_name(
 /// `/owningMembership`. Positions count the authored relationships, from
 /// one, as the compact form lists them; an element outside that list (a
 /// generated or implied row) is refused.
+///
+/// The walk goes up the ownership chain in a loop, a position per level,
+/// so a deeply owned element (a value of a long comma list nests one pair
+/// per value) has its path like any other.
 fn path(
     r: &mut ResolvedModel,
     e: usize,
     effective: &'static str,
-    depth: usize,
     steps: &mut usize,
 ) -> Result<String, OperationError> {
-    charge(steps, 8, effective)?;
-    let incomplete = || blocked(effective, e);
-    if depth > crate::json::MAX_RESOLUTION_DEPTH {
-        return Err(incomplete());
-    }
-    let element = &r.b.elements[e];
-    if is_a!(element, "OwningMembership") {
-        if let Some(&member) = element.children.first() {
-            if let Some(segments) = r
-                .checked_qualified_name_segments(ElementRef(member))
-                .ok_or_else(incomplete)?
-            {
-                return Ok(format!("{}/owningMembership", spell_qualified(&segments)));
+    // Positions from the element up, the innermost first.
+    let mut positions = Vec::new();
+    let mut at = e;
+    let prefix = loop {
+        charge(steps, 8, effective)?;
+        let incomplete = || blocked(effective, at);
+        if positions.len() > r.b.elements.len() {
+            return Err(incomplete()); // malformed ownership cycle
+        }
+        let element = &r.b.elements[at];
+        if is_a!(element, "OwningMembership") {
+            if let Some(&member) = element.children.first() {
+                if let Some(segments) = r
+                    .checked_qualified_name_segments(ElementRef(member))
+                    .ok_or_else(incomplete)?
+                {
+                    break format!("{}/owningMembership", spell_qualified(&segments));
+                }
             }
         }
-    }
-    let element = &r.b.elements[e];
-    if is_a!(element, "Relationship") && element.owning_relationship.is_none() {
-        r.ensure_rel_owner();
-        if let Some(owner) = r.rel_owner[e] {
-            let position = r.b.elements[owner]
-                .owned_relationships
-                .iter()
-                .position(|&rel| rel == e)
-                .ok_or_else(incomplete)?;
-            let prefix = path(r, owner, effective, depth + 1, steps)?;
-            return Ok(format!("{prefix}/{}", position + 1));
+        let element = &r.b.elements[at];
+        if is_a!(element, "Relationship") && element.owning_relationship.is_none() {
+            r.ensure_rel_owner();
+            if let Some(owner) = r.rel_owner[at] {
+                let position = r.b.elements[owner]
+                    .owned_relationships
+                    .iter()
+                    .position(|&rel| rel == at)
+                    .ok_or_else(incomplete)?;
+                positions.push(position + 1);
+                at = owner;
+                continue;
+            }
         }
-    }
-    if let Some(segments) = r
-        .checked_qualified_name_segments(ElementRef(e))
-        .ok_or_else(incomplete)?
-    {
-        return Ok(spell_qualified(&segments));
-    }
-    let Some(relationship) = r.b.elements[e].owning_relationship else {
-        return Ok(String::new());
+        if let Some(segments) = r
+            .checked_qualified_name_segments(ElementRef(at))
+            .ok_or_else(incomplete)?
+        {
+            break spell_qualified(&segments);
+        }
+        let Some(relationship) = r.b.elements[at].owning_relationship else {
+            break String::new();
+        };
+        let position = r.b.elements[relationship]
+            .children
+            .iter()
+            .position(|&child| child == at)
+            .ok_or_else(incomplete)?;
+        positions.push(position + 1);
+        at = relationship;
     };
-    let position = r.b.elements[relationship]
-        .children
-        .iter()
-        .position(|&child| child == e)
-        .ok_or_else(incomplete)?;
-    let prefix = path(r, relationship, effective, depth + 1, steps)?;
-    Ok(format!("{prefix}/{}", position + 1))
+    let mut path = prefix;
+    for position in positions.into_iter().rev() {
+        path.push('/');
+        path.push_str(&position.to_string());
+    }
+    Ok(path)
 }
 fn spell_qualified(segments: &[String]) -> String {
     segments
@@ -440,7 +455,7 @@ pub(super) fn invoke(
     let steps = &mut steps;
     let result = match body {
         Body::EscapedName => escaped_name(r, receiver, effective, steps),
-        Body::Path => path(r, receiver.0, effective, 0, steps).map(DerivedValue::Str),
+        Body::Path => path(r, receiver.0, effective, steps).map(DerivedValue::Str),
         Body::NamingFeature => naming_feature(r, receiver, effective, steps),
         Body::IncludeAsMember | Body::IncludeAsExposed => included(
             r,

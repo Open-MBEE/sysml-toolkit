@@ -542,6 +542,45 @@ fn retarget_respells_one_site() {
     assert_eq!(front_ty, vec![spare_def]);
 }
 
+/// A target whose name is a reserved word is spelled quoted and still
+/// verified as the element the reference reaches.
+#[test]
+fn retarget_reaches_a_target_with_a_quoted_leaf() {
+    let mut s = session(
+        "package Q {
+    part def A;
+    part def 'typed';
+    part def 'part';
+    part def 'a::b';
+    part def 'a\\'::b';
+    part x : A;
+}
+",
+    );
+    let x = s.resolved().resolve_qualified("Q::x").unwrap();
+    for (name, written) in [
+        ("Q::typed", "Q::'typed'"),
+        ("Q::part", "Q::'part'"),
+        ("Q::'a::b'", "Q::'a::b'"),
+        ("Q::'a\\'::b'", "Q::'a\\'::b'"),
+    ] {
+        let target = s.resolved().resolve_qualified(name).unwrap();
+        let current = s.resolved().typings(x)[0];
+        let site = s
+            .resolved()
+            .references_to(current)
+            .into_iter()
+            .find(|site| site.kind == "type")
+            .expect("x's typing site");
+        let mut edit = s.edit();
+        edit.retarget(site, target);
+        edit.commit().expect("commit");
+        let out = text(&s);
+        assert!(out.contains(&format!("part x : {written};")), "{out}");
+        assert_eq!(s.resolved().typings(x), vec![target]);
+    }
+}
+
 #[test]
 fn id_map_tracks_renamed_paths() {
     let mut s = session(DEMO);
@@ -3238,4 +3277,79 @@ fn set_comment_body_refuses_what_it_cannot_write() {
         Err(TransformError::NoCommentBody(_))
     ));
     assert_eq!(text(&s), src);
+}
+
+/// Text an edit is given is parsed in the notation of the unit it goes to:
+/// KerML members into a `.kerml` unit, SysML members into any other.
+#[test]
+fn edits_take_kerml_text_in_a_kerml_unit() {
+    const SRC: &str = "package K {
+    classifier A {
+        feature a;
+        feature b;
+    }
+    classifier S :> A {
+        feature :>> a;
+    }
+    class Old;
+    feature g : A;
+}
+";
+    let kerml = || Session::from_sources(vec![("k.kerml".into(), SRC.into())]).expect("parses");
+    let at = |s: &mut Session, name: &str| {
+        s.resolved()
+            .resolve_qualified(name)
+            .unwrap_or_else(|| panic!("{name} resolves"))
+    };
+
+    let mut s = kerml();
+    let k = at(&mut s, "K");
+    let mut edit = s.edit();
+    edit.insert_member(k, "class B;");
+    edit.insert_member(k, "feature f;");
+    edit.insert_member(k, "classifier C :> A;");
+    edit.insert_top_level("k.kerml", "class Top;");
+    edit.commit()
+        .expect("KerML members insert into a KerML unit");
+    for name in ["K::B", "K::f", "K::C", "Top"] {
+        at(&mut s, name);
+    }
+
+    let old = at(&mut s, "K::Old");
+    let mut edit = s.edit();
+    edit.replace_member(old, "struct New;");
+    edit.commit()
+        .expect("a KerML member replaces a KerML member");
+    at(&mut s, "K::New");
+
+    let g = at(&mut s, "K::g");
+    let mut edit = s.edit();
+    edit.set_feature_type(g, "B");
+    edit.commit().expect("a type is set on a KerML feature");
+    assert!(text(&s).contains("feature g : B;"), "{}", text(&s));
+
+    let redefining = at(&mut s, "K::S::a");
+    let mut edit = s.edit();
+    edit.set_redefined_feature(redefining, "b");
+    edit.commit()
+        .expect("a redefinition is set in a KerML unit");
+    assert!(text(&s).contains("feature :>> b;"), "{}", text(&s));
+
+    // Each unit refuses the other notation's members.
+    let mut s = kerml();
+    let k = at(&mut s, "K");
+    let mut edit = s.edit();
+    edit.insert_member(k, "part def P;");
+    assert!(matches!(
+        edit.commit(),
+        Err(TransformError::InvalidMember { .. })
+    ));
+    let mut s = session("package P { part def A; }\n");
+    let p = at(&mut s, "P");
+    let mut edit = s.edit();
+    edit.insert_member(p, "classifier C :> A;");
+    assert!(matches!(
+        edit.commit(),
+        Err(TransformError::InvalidMember { .. })
+    ));
 }

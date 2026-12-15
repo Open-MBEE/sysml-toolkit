@@ -125,6 +125,7 @@ mod sdk_semantic_regressions;
 mod semantic_base_conformance;
 mod semantic_names_reporting;
 mod semantic_reads;
+mod sequence_operands;
 mod shared_implied_plan;
 mod specialization_operations;
 mod spelling;

@@ -3923,12 +3923,14 @@ impl ResolvedModel {
         }
         self.semantic_publication_seen = current;
         self.rel_owner = Default::default();
+        self.library_namespace_memo.clear();
         self.rel_member.clear();
         self.by_id = Arc::default();
         self.by_id_built_for = usize::MAX;
         self.quantity_index = None;
         self.name_memo.clear();
         self.short_name_memo.clear();
+        self.comma_evaluable_memo.clear();
         self.redefiner_index = None;
         self.import_truncated.clear();
     }

@@ -1048,6 +1048,15 @@ impl<'de> serde::Deserialize<'de> for ScopeRowsOwned {
 }
 
 impl Builder {
+    /// Whether row `i` is a `,` operator expression: one pair of a comma
+    /// list, which lowers right-nested, `','(a, ','(b, c))`.
+    pub(crate) fn is_comma_pair(&self, i: usize) -> bool {
+        self.elements.get(i).is_some_and(|row| {
+            row.ty == "OperatorExpression"
+                && row.props.get("operator").and_then(|v| v.as_str()) == Some(",")
+        })
+    }
+
     /// The element rows as a snapshot writes them, a part of their own.
     pub(crate) fn element_rows(&self) -> ElementRows<'_> {
         ElementRows(&self.elements)
@@ -2835,6 +2844,12 @@ impl Builder {
             return;
         }
         for i in start..self.elements.len() {
+            // Only a Usage has a record, so only a Usage's path is spelled:
+            // a path is as long as its element is deeply owned, and the
+            // values of a comma list nest one pair per value.
+            if !crate::metaclass::conforms_meta(self.elements[i].meta, "Usage") {
+                continue;
+            }
             let Some(record) = records
                 .get(&whole_path(&self.elements, i))
                 .filter(|record| record.metaclass == self.elements[i].ty)
@@ -3934,7 +3949,8 @@ impl Builder {
 
     /// Register the declared name and short name of an element that owns
     /// no members of its own — a named comment, documentation, textual
-    /// representation, or dependency. Its owning membership names it in
+    /// representation, dependency, or other declared relationship. Its
+    /// owning membership names it in
     /// `scope` like any other member, so `about` clauses and qualified
     /// names reach it, but nothing resolves *through* it.
     fn register_leaf(&mut self, scope: usize, id: &Identification, elem: usize) {
@@ -5053,6 +5069,9 @@ impl Builder {
                 let (ty, source_key, target_key) = relationship_decl_props(r.kind);
                 let e = self.new_owned_element(ty, rel, &format!("rel{index}"));
                 self.set_identification(e, &r.id);
+                // A named relationship is a member of its namespace under that
+                // name (KerML 8.2.3.5.3), as a named dependency is.
+                self.register_leaf(scope, &r.id, e);
                 self.set(e, "isImplied", json!(false));
                 self.set_ref(e, source_key, scope, &r.source);
                 self.set_ref(e, target_key, scope, &r.target);
@@ -7289,15 +7308,7 @@ impl Builder {
                 }
                 e
             }
-            ExprKind::Sequence(items) => {
-                // Comma sequences are right-nested OperatorExpressions
-                // (operator ",").
-                let e = self.operator_expr(rel, seg, ",");
-                for (i, item) in items.iter().enumerate() {
-                    self.operand(e, item, scope, i);
-                }
-                e
-            }
+            ExprKind::Sequence(items) => self.sequence_expr(items, rel, scope, seg),
             ExprKind::MetadataAccess { target } => {
                 let e = self.new_owned_element("MetadataAccessExpression", rel, seg);
                 let m = self.new_relationship("Membership", e, "element");
@@ -7306,6 +7317,36 @@ impl Builder {
                 e
             }
         }
+    }
+
+    /// A comma sequence as right-nested `,` OperatorExpressions, the
+    /// shape of KerML's `SequenceOperatorExpression`: `(a, b, c)` is
+    /// `','(a, ','(b, c))`, so every `,` has exactly the two operands its
+    /// library function takes and `argument` holds the whole list when
+    /// read recursively. A sequence of one or two items (`(a,)`, `(a, b)`)
+    /// is a single `,` with that many operands.
+    ///
+    /// Built in a loop: a long list nests one pair per value and costs no
+    /// stack.
+    fn sequence_expr(&mut self, items: &[Expr], rel: usize, scope: usize, seg: &str) -> usize {
+        let top = self.operator_expr(rel, seg, ",");
+        let mut e = top;
+        let mut items = items;
+        while let [first, rest @ ..] = items {
+            if rest.len() < 2 {
+                break;
+            }
+            self.operand(e, first, scope, 0);
+            let m = self.new_relationship("ParameterMembership", e, "operand1");
+            self.set(m, "isImplied", json!(false));
+            let fv = self.param_wrapper(m, true);
+            e = self.operator_expr(fv, "expr", ",");
+            items = rest;
+        }
+        for (i, item) in items.iter().enumerate() {
+            self.operand(e, item, scope, i);
+        }
+        top
     }
 
     fn operator_expr(&mut self, rel: usize, seg: &str, operator: &str) -> usize {
@@ -7321,6 +7362,14 @@ impl Builder {
     /// Operator-expression operands additionally get private visibility
     /// (pilot `OperandEList`); explicit argument lists keep the default.
     fn param_wrapped_expr(&mut self, membership: usize, expr: &Expr, scope: usize, private: bool) {
+        let fv = self.param_wrapper(membership, private);
+        self.build_expr(expr, fv, scope, "expr");
+    }
+
+    /// The `in` parameter Feature and its FeatureValue under `membership`,
+    /// as `param_wrapped_expr` builds them; returns the FeatureValue, which
+    /// is to own the expression.
+    fn param_wrapper(&mut self, membership: usize, private: bool) -> usize {
         if private {
             self.set(membership, "visibility", json!("private"));
         }
@@ -7328,7 +7377,7 @@ impl Builder {
         self.set(f, "direction", json!("in"));
         let fv = self.new_relationship("FeatureValue", f, "value");
         self.set(fv, "isImplied", json!(false));
-        self.build_expr(expr, fv, scope, "expr");
+        fv
     }
 
     fn operand(&mut self, parent: usize, operand: &Expr, scope: usize, i: usize) {
@@ -14076,6 +14125,10 @@ pub struct ResolvedModel {
     /// Relationship index → owning element, built lazily by
     /// [`Self::element_qualified_name`] (empty until first use).
     rel_owner: crate::layered::LayeredVec<Option<usize>>,
+    /// Element index → its library namespace (`Element::libraryNamespace()`),
+    /// memoized along each walk up the ownership chain; cleared with
+    /// `rel_owner`, when it is dropped and when it is rebuilt.
+    library_namespace_memo: crate::layered::IdMap<usize, Option<usize>>,
     /// Membership index → owned member element, built lazily by
     /// [`Self::membership_member`] (empty until first use).
     rel_member: Vec<Option<usize>>,
@@ -14101,6 +14154,10 @@ pub struct ResolvedModel {
     /// Element index → its effective short name
     /// (`Element::effectiveShortName()`), memoized as `name_memo` is.
     short_name_memo: Vec<Option<naming::NameMemo>>,
+    /// The `,` pairs of comma lists → `isModelLevelEvaluable`, filled for
+    /// a whole list at once, which would otherwise be walked again from
+    /// every pair it holds.
+    comma_evaluable_memo: HashMap<usize, bool>,
     /// Names of elements outside the model, by id — a library name table
     /// the caller supplied ([`Self::set_library_names`]) for a model built
     /// without its library. The naming rule reads it for a naming feature
@@ -14296,6 +14353,7 @@ impl ResolvedModel {
             b: self.b.clone(),
             semantic_publication_seen: self.semantic_publication_seen.clone(),
             rel_owner: self.rel_owner.clone(),
+            library_namespace_memo: self.library_namespace_memo.clone(),
             rel_member: self.rel_member.clone(),
             by_id: Arc::clone(&self.by_id),
             by_id_built_for: self.by_id_built_for,
@@ -14303,6 +14361,7 @@ impl ResolvedModel {
             quantity_index: self.quantity_index.clone(),
             name_memo: self.name_memo.clone(),
             short_name_memo: self.short_name_memo.clone(),
+            comma_evaluable_memo: self.comma_evaluable_memo.clone(),
             external_names: self.external_names.clone(),
             external_by_name: self.external_by_name.clone(),
             external_ambiguous_names: self.external_ambiguous_names.clone(),
@@ -14529,6 +14588,7 @@ impl ResolvedModel {
             b,
             semantic_publication_seen,
             rel_owner: Default::default(),
+            library_namespace_memo: Default::default(),
             rel_member: Vec::new(),
             by_id: Arc::default(),
             by_id_built_for: usize::MAX,
@@ -14541,6 +14601,7 @@ impl ResolvedModel {
             quantity_index: None,
             name_memo: Vec::new(),
             short_name_memo: Vec::new(),
+            comma_evaluable_memo: HashMap::new(),
             external_names: HashMap::new(),
             external_by_name: HashMap::new(),
             external_ambiguous_names: HashSet::new(),
@@ -14630,6 +14691,7 @@ impl ResolvedModel {
             .library_names_changed(self.b.implied.is_some(), dynamic_was_current);
         self.name_memo.clear();
         self.short_name_memo.clear();
+        self.comma_evaluable_memo.clear();
     }
 
     /// Resolve a `::`-separated qualified name (quoted segments allowed)
@@ -15260,6 +15322,7 @@ impl ResolvedModel {
                 }
             }
             self.rel_owner = map;
+            self.library_namespace_memo.clear();
         }
     }
 
@@ -16226,21 +16289,32 @@ impl ResolvedModel {
     /// [`Self::invoke_operation`] take this walk. Compare
     /// [`Self::is_library_element`], which answers whether `e` was read from
     /// a library unit.
+    ///
+    /// Every element the walk passes has the answer it reaches, so each is
+    /// remembered: an element deep in an ownership chain (the values of a
+    /// long comma list nest one pair per value) costs its walk once.
     pub fn library_namespace(&mut self, e: ElementRef) -> Option<ElementRef> {
         self.ensure_rel_owner();
+        let mut passed = Vec::new();
         let mut at = Some(e.0);
-        let mut steps = 0usize;
-        while let Some(i) = at {
+        let found = loop {
+            let Some(i) = at else { break None };
+            if let Some(&known) = self.library_namespace_memo.get(&i) {
+                break known;
+            }
             if self.b.elements[i].ty == "LibraryPackage" {
-                return Some(ElementRef(i));
+                break Some(i);
             }
-            steps += 1;
-            if steps > 2 * self.b.elements.len() {
-                return None; // malformed ownership cycle
+            if passed.len() > self.b.elements.len() {
+                return None; // malformed ownership cycle; not remembered
             }
+            passed.push(i);
             at = self.rel_owner[i].or(self.b.elements[i].owning_relationship);
+        };
+        for i in passed {
+            self.library_namespace_memo.insert(i, found);
         }
-        None
+        found.map(ElementRef)
     }
 
     /// `Type::isAbstract` as declared: the `abstract` keyword, or a
@@ -16483,6 +16557,7 @@ impl ResolvedModel {
             self.quantity_index = None;
             self.name_memo.clear();
             self.short_name_memo.clear();
+            self.comma_evaluable_memo.clear();
             self.redefiner_index = None;
             self.import_truncated.clear();
         }
@@ -16725,6 +16800,7 @@ impl ResolvedModel {
             self.quantity_index = None;
             self.name_memo.clear();
             self.short_name_memo.clear();
+            self.comma_evaluable_memo.clear();
             self.redefiner_index = None;
             self.import_truncated.clear();
             let pending = std::mem::take(&mut self.b.id_binding_pending);
@@ -16996,6 +17072,33 @@ impl ResolvedModel {
         }
         out.sort_by_key(|c| (c.unit, c.span.start));
         out
+    }
+
+    /// The feature a satisfaction claim names after `by`
+    /// (`satisfy R by x;` → `x`), a chain's last feature. `None` for a
+    /// claim without one (its owner satisfies) or one whose `by` did not
+    /// resolve. The claim's requirement need not resolve.
+    pub fn satisfying_feature(&mut self, satisfy: ElementRef) -> Option<ElementRef> {
+        self.ensure_by_id();
+        let (_, scope, by) = self
+            .b
+            .satisfy_by
+            .iter()
+            .find(|(sat, _, _)| *sat == satisfy.0)
+            .cloned()?;
+        let bound = match &by {
+            TargetRef::Name(qn) => self.b.resolve(scope, qn, 0),
+            TargetRef::Chain(links) if !links.is_empty() => {
+                let empty = QualifiedName {
+                    is_global: false,
+                    segments: Vec::new(),
+                    span: Span::default(),
+                };
+                self.b.resolve_chain_member(scope, Some(links), &empty)
+            }
+            TargetRef::Chain(_) => None,
+        };
+        bound.map(ElementRef)
     }
 
     /// Satisfaction claims (`satisfy R by x;`) expanded to evaluable

@@ -256,6 +256,10 @@ pub(super) fn model_level(
         | ExprKind::Select { target, .. }
         | ExprKind::ChainStep { target, .. } => all(vec![target]),
         ExprKind::Classification { operand: None, .. } => Some(true),
+        // `x meta T` / `x @@ T` with a plain name on the left lowers to a
+        // metadata access expression, which is always model-level evaluable
+        // (KerML 7.4.9.2): the name stands for the element, not for a value.
+        _ if metadata_reference(expr) => Some(true),
         ExprKind::Classification {
             operand: Some(operand),
             ..
@@ -299,10 +303,29 @@ pub(super) fn model_level(
     }
 }
 
+/// `x meta T` / `x @@ T` with a plain name on the left: the lowering reads
+/// that name as a metadata reference to any element, not as a feature
+/// reference expression.
+fn metadata_reference(expr: &Expr) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Classification {
+            op: ClassificationOp::Meta | ClassificationOp::MetaAtType,
+            operand: Some(operand),
+            ..
+        } if matches!(operand.kind, ExprKind::Ref(_))
+    )
+}
+
 struct Expressions<'a>(Vec<&'a Expr>);
 impl<'a> Visit<'a> for Expressions<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.0.push(expr);
+        // A metadata reference names any element, so the rules for a
+        // feature reference expression do not apply to it.
+        if metadata_reference(expr) {
+            return;
+        }
         // These expressions introduce a new lexical scope. Their lowered
         // result expressions are checked separately with that scope.
         if !matches!(

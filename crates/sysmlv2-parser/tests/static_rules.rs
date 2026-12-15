@@ -712,6 +712,38 @@ fn metadata_values_and_nested_members_require_model_level_contracts() {
     }
 }
 
+/// `x meta T` and `x @@ T` take a plain name as a reference to the element
+/// itself, so a feature with a featuring type, or a name that is no feature,
+/// keeps a metadata body value model-level evaluable.
+#[test]
+fn a_metadata_reference_is_model_level_evaluable() {
+    for value in [
+        "runtime meta KerML::Feature",
+        "C::runtime meta KerML::Element",
+        "C meta KerML::Class",
+        "runtime @@ KerML::Feature",
+        "C @@ KerML::Class",
+    ] {
+        let source = format!(
+            "package P {{ metaclass M {{ feature x; }}
+               class C {{ feature runtime : ScalarValues::Integer; @M {{ x = {value}; }} }} }}"
+        );
+        let mut model = Model::new();
+        model
+            .load_library_dir(&sysmlv2_testkit::library_dir())
+            .unwrap();
+        assert!(
+            model
+                .add_source("contracts.kerml", &source)
+                .diagnostics
+                .is_empty(),
+            "{value}"
+        );
+        let diags = check::validate_semantics(&model);
+        assert!(diags.is_empty(), "{value}: {diags:?}");
+    }
+}
+
 #[test]
 fn additional_negative_contracts_have_legal_counterparts() {
     let contracts: serde_json::Value =
@@ -773,6 +805,172 @@ fn additional_negative_contracts_have_legal_counterparts() {
     })
     .concat();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A subrequirement's subject is bound to its container's subject. A
+/// requirement owned by a case, a referential one, and one whose subject is
+/// given a value have no such binding, so their subject types are free.
+#[test]
+fn subject_binding_applies_to_subrequirements_only() {
+    let prelude = "attribute def Result; part def Data; part def Engine;
+        part def Vehicle { part engine : Engine; }
+        requirement def Req { subject s : Result; }
+        requirement def EngineReq { subject engine : Engine; }";
+    let cases = [
+        // An `in` requirement of a case, its subject bound to the result.
+        (
+            "analysis def A { subject d : Data;
+               in requirement r : Req { subject :>> s = res; }
+               objective { require r; }
+               return attribute res : Result; }",
+            false,
+        ),
+        // The same requirement as a composite member of the case.
+        (
+            "analysis def A { subject d : Data;
+               requirement r : Req { subject :>> s = res; }
+               return attribute res : Result; }",
+            false,
+        ),
+        // An `in` requirement of a case with no subject of its own.
+        (
+            "analysis def A { subject d : Data; in requirement r : Req;
+               return attribute res : Result; }",
+            false,
+        ),
+        // A subrequirement whose subject is given a value (SysML 7.21.2).
+        (
+            "requirement def Group { subject vehicle : Vehicle;
+               requirement engineRqts : EngineReq { subject :>> engine = vehicle.engine; } }",
+            false,
+        ),
+        // Declaring an unvalued subject does not supply a new binding.
+        (
+            "requirement def Group { subject vehicle : Vehicle;
+               requirement engineRqts { subject engine : Engine; } }",
+            true,
+        ),
+        // A subrequirement that inherits a subject of another type.
+        (
+            "requirement def Group { subject vehicle : Vehicle;
+               requirement engineRqts : EngineReq; }",
+            true,
+        ),
+    ];
+    for (body, bound) in cases {
+        let source = format!("package P {{ {prelude} {body} }}");
+        let mut m = Model::new();
+        m.load_library_dir(&sysmlv2_testkit::library_dir()).unwrap();
+        assert!(
+            m.add_source("subjects.sysml", &source)
+                .diagnostics
+                .is_empty(),
+            "{body}"
+        );
+        let diags = check::validate_semantics(&m);
+        assert_eq!(
+            diags.iter().any(|(_, d)| d
+                .message
+                .contains("[validateBindingConnectorTypeConformance]")),
+            bound,
+            "{body}: {diags:?}"
+        );
+    }
+}
+
+/// A variable feature is owned by an occurrence type: a class, or a type of
+/// another kind that specializes one.
+#[test]
+fn a_variable_feature_may_be_owned_by_a_type_that_specializes_a_class() {
+    let cases = [
+        ("class R; classifier V :> R { var feature a; }", false),
+        ("struct S; classifier T :> S { var feature a; }", false),
+        (
+            "class R; classifier M :> R; classifier V :> M { var feature a; }",
+            false,
+        ),
+        (
+            "classifier O :> Occurrences::Occurrence { var feature a; }",
+            false,
+        ),
+        ("classifier C { var feature a; }", true),
+        ("datatype D; classifier V :> D { var feature a; }", true),
+    ];
+    for (body, refused) in cases {
+        let source = format!("package P {{ {body} }}");
+        let mut m = Model::new();
+        m.load_library_dir(&sysmlv2_testkit::library_dir()).unwrap();
+        assert!(
+            m.add_source("variable.kerml", &source)
+                .diagnostics
+                .is_empty(),
+            "{body}"
+        );
+        let diags = check::validate_semantics(&m);
+        assert_eq!(
+            diags
+                .iter()
+                .any(|(_, d)| d.message.contains("[validateFeatureIsVariable]")),
+            refused,
+            "{body}: {diags:?}"
+        );
+    }
+}
+
+/// An end that redefines a library end keeps that end's general type beside
+/// its own. The general type is redundant, so the end has one type, and its
+/// cross feature of that one type has the same types.
+#[test]
+fn an_ends_inherited_general_type_is_redundant() {
+    let conforming = "class Cart; class Product;
+        assoc Sel specializes Links::BinaryLink {
+          end cart: Cart[1] redefines source crosses selectedProduct.inCart {
+            member feature inCart: Cart[0..1] featured by Product;
+          }
+          end selectedProduct: Product[1] redefines target crosses cart.selectedProducts {
+            member feature selectedProducts: Product[0..*] featured by Cart;
+          }
+        }";
+    let cases = [
+        (conforming.to_string(), None),
+        // Two unrelated types on one end are still two.
+        (
+            "class A; class B; assoc L { end a : A, B; end b : B; }".to_string(),
+            Some("validateAssociationEndTypes"),
+        ),
+        // A general type written beside one that specializes it is redundant.
+        (
+            "class A; class B :> A; assoc L { end a : A, B; end b : B; }".to_string(),
+            None,
+        ),
+        // A cross feature of another type still differs.
+        (
+            "class X; class A { feature ax : A; } class B { feature bx : X; }
+             assoc L { end a : A crosses b.bx; end b : B crosses a.ax; }"
+                .to_string(),
+            Some("validateFeatureCrossFeatureType"),
+        ),
+    ];
+    for (body, rule) in cases {
+        let source = format!("package P {{ {body} }}");
+        let mut m = Model::new();
+        m.load_library_dir(&sysmlv2_testkit::library_dir()).unwrap();
+        assert!(
+            m.add_source("ends.kerml", &source).diagnostics.is_empty(),
+            "{body}"
+        );
+        let diags = check::validate_semantics(&m);
+        for checked in [
+            "validateAssociationEndTypes",
+            "validateFeatureCrossFeatureType",
+        ] {
+            assert_eq!(
+                diags.iter().any(|(_, d)| d.message.contains(checked)),
+                rule == Some(checked),
+                "{checked} on {body}: {diags:?}"
+            );
+        }
+    }
 }
 
 #[test]

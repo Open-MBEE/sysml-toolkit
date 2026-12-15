@@ -2168,7 +2168,10 @@ impl Printer {
                     UnaryOp::Tilde => "~",
                     UnaryOp::Not => "not ",
                 });
-                self.print_expr(operand, PREC_UNARY);
+                // The operand is an extent expression, the level above a
+                // unary one: a unary operand keeps its parentheses, as
+                // `-(-x)` is written, or the text would not parse again.
+                self.print_expr(operand, PREC_EXTENT);
             }
             ExprKind::Classification { op, operand, ty } => {
                 if let Some(operand) = operand {
@@ -2468,6 +2471,7 @@ const PREC_CONDITIONAL: u8 = 1;
 const PREC_NULL_COALESCE: u8 = 2;
 const PREC_CLASSIFICATION: u8 = 8;
 const PREC_UNARY: u8 = 14;
+const PREC_EXTENT: u8 = 15;
 const PREC_PRIMARY: u8 = 16;
 
 fn binary_op_info(op: BinaryOp) -> (&'static str, u8, bool) {
@@ -2505,7 +2509,7 @@ fn expr_prec(e: &Expr) -> u8 {
         ExprKind::Binary { op, .. } => binary_op_info(*op).1,
         ExprKind::Unary { .. } => PREC_UNARY,
         ExprKind::Classification { .. } => PREC_CLASSIFICATION,
-        ExprKind::Extent { .. } => 15,
+        ExprKind::Extent { .. } => PREC_EXTENT,
         ExprKind::ChainStep { .. }
         | ExprKind::Index { .. }
         | ExprKind::Bracket { .. }

@@ -370,6 +370,86 @@ impl ResolvedModel {
         self.model_level_evaluable(e, &HashSet::new(), 0)
     }
 
+    /// The invocation rule over a comma list. A list of three or more
+    /// values is right-nested pairs, `','(a, ','(b, c))`, one pair per
+    /// value, so the pair that continues the list (a `,` second argument
+    /// of a two-argument `,`) is walked in a loop at the list's depth:
+    /// a long list neither recurses once per value nor reaches the depth
+    /// bound. A pair is evaluable when its other arguments and its
+    /// function are, and the pair it continues with is.
+    ///
+    /// Asked as the root expression (depth 0, nothing visited), the answer
+    /// of every pair of the list is the same walk's suffix, so the whole
+    /// list is memoized at once; the full form asks every pair, and would
+    /// otherwise walk the list again from each. A pair met twice (an
+    /// ownership cycle, which no build or lift produces) is not evaluable
+    /// and nothing is memoized.
+    fn comma_list_model_level_evaluable(
+        &mut self,
+        e: ElementRef,
+        visited: &HashSet<usize>,
+        depth: usize,
+    ) -> bool {
+        let root = visited.is_empty() && depth == 0;
+        if root {
+            self.sync_semantic_publication();
+            if let Some(&known) = self.comma_evaluable_memo.get(&e.0) {
+                return known;
+            }
+        }
+        // Each pair's own verdict, front to back, up to a known suffix.
+        let mut pairs: Vec<(usize, bool)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut at = e;
+        let tail = loop {
+            if !seen.insert(at.0) {
+                return false;
+            }
+            let args: Vec<ElementRef> = self
+                .d_arguments(at)
+                .into_iter()
+                .filter_map(|a| a.element())
+                .collect();
+            let next = match args.as_slice() {
+                [_, second] if self.b.is_comma_pair(second.0) => Some(*second),
+                _ => None,
+            };
+            let mut own = true;
+            for &a in &args {
+                if Some(a) != next && !self.model_level_evaluable(a, visited, depth + 1) {
+                    own = false;
+                    break;
+                }
+            }
+            if own {
+                let function = self.d_instantiated_type(at);
+                own = function.is_some_and(|f| self.function_is_model_level_evaluable(&f));
+            }
+            pairs.push((at.0, own));
+            match next {
+                Some(n) if root => match self.comma_evaluable_memo.get(&n.0) {
+                    Some(&known) => break known,
+                    None => at = n,
+                },
+                Some(n) => at = n,
+                None => break true,
+            }
+            if !root && !own {
+                // Off the root the verdict is not kept, so the rest of
+                // the list need not be walked.
+                break true;
+            }
+        };
+        let mut verdict = tail;
+        for &(pair, own) in pairs.iter().rev() {
+            verdict = verdict && own;
+            if root {
+                self.comma_evaluable_memo.insert(pair, verdict);
+            }
+        }
+        verdict
+    }
+
     /// `visited` is the set of referents on the path from the root
     /// expression (`visited->including(referent)` in the rule) — a value
     /// per branch, not shared across sibling arguments.
@@ -399,6 +479,9 @@ impl ResolvedModel {
         }
         if ty == "FeatureReferenceExpression" {
             return self.reference_model_level_evaluable(e, visited, depth);
+        }
+        if self.b.is_comma_pair(e.0) {
+            return self.comma_list_model_level_evaluable(e, visited, depth);
         }
         // A ConstructorExpression is an InstantiationExpression, not an
         // InvocationExpression: evaluable when its arguments are.
@@ -642,5 +725,83 @@ mod evaluable_function_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod comma_list_tests {
+    use super::*;
+    use crate::model::Model;
+
+    /// With the standard library, which declares the `,` function, when
+    /// the corpus is checked out.
+    fn build(text: &str) -> Option<ResolvedModel> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../spec-refs/SysML-v2-Release/sysml.library");
+        if !dir.exists() {
+            return None;
+        }
+        let mut m = Model::new();
+        m.load_library_dir(&dir).unwrap();
+        assert!(m.add_source("p.sysml", text).diagnostics.is_empty());
+        Some(ResolvedModel::build(&m))
+    }
+
+    /// The `,` pairs, outermost first.
+    fn pairs(r: &ResolvedModel) -> Vec<ElementRef> {
+        (r.b.lib_boundary..r.b.elements.len())
+            .filter(|&i| r.b.is_comma_pair(i))
+            .map(ElementRef)
+            .collect()
+    }
+
+    #[test]
+    fn each_pair_answers_for_the_rest_of_its_list_in_any_order() {
+        // `y` is featured by `D`, so a reference to it is not evaluable:
+        // the pairs up to the one holding it are not, the pair after it is.
+        let text = "package P { part def D { attribute y; attribute x = (1, 2, y, 4, 5); } }";
+        let want = [false, false, false, true];
+        let Some(mut outer_first) = build(text) else {
+            return;
+        };
+        let found = pairs(&outer_first);
+        assert_eq!(found.len(), 4);
+        let got: Vec<bool> = found
+            .iter()
+            .map(|&p| outer_first.d_is_model_level_evaluable(p))
+            .collect();
+        assert_eq!(got, want);
+        let mut inner_first = build(text).unwrap();
+        let mut got: Vec<bool> = found
+            .iter()
+            .rev()
+            .map(|&p| inner_first.d_is_model_level_evaluable(p))
+            .collect();
+        got.reverse();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_list_continuing_into_itself_is_not_evaluable() {
+        // No build or lift makes this graph: the inner pair's second
+        // operand is rewired to the inner pair itself.
+        // Without the library: the walk reaches the loop all the same, and
+        // the test runs without the corpus checked out.
+        let mut m = Model::new();
+        assert!(
+            m.add_source("p.sysml", "package P { attribute x = (1, 2, 3); }")
+                .diagnostics
+                .is_empty()
+        );
+        let mut r = ResolvedModel::build(&m);
+        let [_, inner] = pairs(&r)[..] else { panic!() };
+        let args: Vec<ElementRef> = r
+            .d_arguments(inner)
+            .into_iter()
+            .filter_map(|a| a.element())
+            .collect();
+        let value = r.b.elements[args[1].0].owning_relationship.unwrap();
+        r.b.elements[value].children = vec![inner.0].into();
+        assert!(!r.d_is_model_level_evaluable(inner));
     }
 }

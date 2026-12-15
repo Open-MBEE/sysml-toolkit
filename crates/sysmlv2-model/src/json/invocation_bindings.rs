@@ -72,10 +72,25 @@ impl ResolvedModel {
         receiver: ElementRef,
         initial: usize,
     ) -> InvocationBindingReport {
+        self.invocation_binding_report_in_batch(
+            receiver,
+            initial,
+            &mut super::constructor_bindings::ConstructorBatchEvidence::default(),
+        )
+    }
+    /// The report, sharing the callees' feature projections with the other
+    /// reports of one query (`batch`): an expression made of many calls to
+    /// one function, such as a comma list's pairs, projects it once.
+    pub(in crate::json) fn invocation_binding_report_in_batch(
+        &mut self,
+        receiver: ElementRef,
+        initial: usize,
+        batch: &mut super::constructor_bindings::ConstructorBatchEvidence,
+    ) -> InvocationBindingReport {
         let mut steps = initial;
         let arguments = self
             .b
-            .checked_invocation_bindings(receiver.0, &mut steps, None);
+            .checked_invocation_bindings_in_batch(receiver.0, &mut steps, None, batch);
         InvocationBindingReport {
             arguments: if steps > crate::eval::MAX_STEPS {
                 Err(WorkLimit)
@@ -87,19 +102,6 @@ impl ResolvedModel {
     }
 }
 impl super::Builder {
-    pub(super) fn checked_invocation_bindings(
-        &mut self,
-        receiver: usize,
-        steps: &mut usize,
-        proposed: Option<&mut HashMap<usize, Vec<usize>>>,
-    ) -> Result<InvocationBindings, InvocationBindingIssue> {
-        self.checked_invocation_bindings_in_batch(
-            receiver,
-            steps,
-            proposed,
-            &mut super::constructor_bindings::ConstructorBatchEvidence::default(),
-        )
-    }
     pub(super) fn checked_invocation_bindings_in_batch(
         &mut self,
         receiver: usize,

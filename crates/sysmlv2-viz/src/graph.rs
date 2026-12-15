@@ -47,6 +47,7 @@
 //!               "importKind"?: "membership" | "namespace" | "recursive",
 //!               "visibility"?: "private" | "protected",   // imports
 //!               "portionKind"?: "timeslice" | "snapshot",
+//!               "role"?: "by",   // satisfy: from the satisfying feature
 //!               "sourcePath"?, "targetPath"?,  // projected feature paths
 //!               "sourceRole"?, "sourceMultiplicity"?,   // connector ends
 //!               "targetRole"?, "targetMultiplicity"?,
@@ -54,6 +55,18 @@
 //!               "source", "target" }]
 //! }
 //! ```
+//!
+//! A satisfaction claim that names what satisfies it (`satisfy R by
+//! x;`) draws two «satisfy» edges carrying the claim's identity: from
+//! the claim's node to the requirement, and, with `role: "by"`, from
+//! `x`'s node (or the nearest owner of `x` that draws) to the claim's
+//! node. The second draws whether or not the requirement resolved. A
+//! verification (`verify R;`) is most often a row of the objective on
+//! its case's card: its «verify» edge runs to the requirement from the
+//! verification's own node when it has one, and else from the nearest
+//! owner that draws, the case, carrying the verification's identity. A
+//! verified feature that has no node (`verify spec.limit;` with `limit`
+//! a row) lands on the nearest link of its chain that draws.
 //!
 //! A member introduced into its owner in a role of its own — a subject,
 //! actor, stakeholder, objective, return parameter, result expression,
@@ -940,6 +953,7 @@ impl GraphEmitter<'_> {
         for (e, is_usage, cid) in hidden {
             self.reference_edges_of(e, is_usage, &cid, true);
         }
+        self.verify_edges();
         self.dependency_edges();
     }
 
@@ -1041,6 +1055,71 @@ impl GraphEmitter<'_> {
                     obj.insert("target".into(), json!(tid));
                     self.emit_ref(hidden || remapped, id, &tid, kind, Json::Object(obj));
                 }
+            }
+            // `satisfy R by x;`: the claim's node is not owned by what
+            // satisfies it, so a second edge ties `x` to the claim —
+            // from `x`'s node, or the nearest owner of `x` that draws.
+            if ty == "SatisfyRequirementUsage" {
+                if let Some(by) = self.r.satisfying_feature(e) {
+                    if let Some((sid, remapped)) = self.nearest_visible(by) {
+                        let mut obj = self.identity(e);
+                        obj.insert("kind".into(), json!("satisfy"));
+                        obj.insert("role".into(), json!("by"));
+                        obj.insert("metaclass".into(), json!(ty));
+                        obj.insert("directed".into(), json!(true));
+                        obj.insert("source".into(), json!(sid));
+                        obj.insert("target".into(), json!(id));
+                        self.emit_ref(hidden || remapped, &sid, id, "satisfy", Json::Object(obj));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `e`'s node, or that of its nearest owner that draws.
+    fn nearest_visible(&mut self, e: ElementRef) -> Option<(String, bool)> {
+        let mut at = Some(e);
+        while let Some(cur) = at {
+            if let Some(hit) = self.visible_id(cur) {
+                return Some(hit);
+            }
+            at = self.r.owner(cur);
+        }
+        None
+    }
+
+    /// «verify» edges: a verification (`verify R;`) is a requirement
+    /// usage under a verification membership, most often a line of the
+    /// objective on its case's card, so the edge to the verified
+    /// requirement leaves the verification's own node when it has one
+    /// and else the nearest owner that draws (the case), carrying the
+    /// verification's identity.
+    fn verify_edges(&mut self) {
+        for v in self.r.elements_of_metaclass("RequirementUsage") {
+            if self.r.owning_membership_type(v) != Some("RequirementVerificationMembership") {
+                continue;
+            }
+            let Some((sid, from_hidden)) = self.nearest_visible(v) else {
+                continue;
+            };
+            for chain in crate::resolved_references(self.r, v) {
+                let Some((tid, remapped)) = chain.iter().rev().find_map(|l| self.visible_id(*l))
+                else {
+                    continue;
+                };
+                let mut obj = self.identity(v);
+                obj.insert("kind".into(), json!("verify"));
+                obj.insert("metaclass".into(), json!("RequirementUsage"));
+                obj.insert("directed".into(), json!(true));
+                obj.insert("source".into(), json!(sid));
+                obj.insert("target".into(), json!(tid));
+                self.emit_ref(
+                    from_hidden || remapped,
+                    &sid,
+                    &tid,
+                    "verify",
+                    Json::Object(obj),
+                );
             }
         }
     }

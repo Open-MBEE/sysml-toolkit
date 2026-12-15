@@ -1869,6 +1869,148 @@ fn graph_satisfy_edge_links_shorthand_to_requirement() {
     assert_eq!(edge["directed"], true);
 }
 
+/// `satisfy R by x;` at package level: the claim's node is owned by the
+/// package, so an edge with `role: "by"` ties the satisfying feature to
+/// it. The edge draws for a claim whose requirement did not resolve, and
+/// a claim without `by` (its owner satisfies) gets none.
+#[test]
+fn graph_satisfy_by_links_satisfying_feature_to_claim() {
+    const SRC: &str = "package P {
+    part rig { part pump { part tank; } }
+    requirement spec { requirement volume; }
+    satisfy spec::volume by rig.pump.tank;
+    part analyzed :> rig;
+    satisfy Missing::volume by analyzed;
+    part held { satisfy spec; }
+}
+";
+    let mut r = resolved(SRC);
+    let g = sysmlv2_viz::graph(&mut r, None, &VizOptions::default()).unwrap();
+    let nodes = g["nodes"].as_array().unwrap();
+    let edges = g["edges"].as_array().unwrap();
+    let id = |label: &str| {
+        nodes
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("node {label}"))["id"]
+            .clone()
+    };
+    let by: Vec<_> = edges.iter().filter(|e| e["role"] == "by").collect();
+    assert_eq!(by.len(), 2, "{by:?}");
+    for e in &by {
+        assert_eq!(e["kind"], "satisfy");
+        assert_eq!(e["directed"], true);
+        assert_eq!(e["metaclass"], "SatisfyRequirementUsage");
+    }
+    // The resolved claim: tank → claim → volume, both carrying the
+    // claim's identity.
+    let claim = id("(satisfy requirement)");
+    let to_claim = by
+        .iter()
+        .find(|e| e["target"] == claim)
+        .expect("edge into the resolved claim");
+    assert_eq!(to_claim["source"], id("tank"));
+    assert_eq!(to_claim["id"], claim);
+    assert!(
+        edges.iter().any(|e| e["kind"] == "satisfy"
+            && e["role"].is_null()
+            && e["source"] == claim
+            && e["target"] == id("volume")),
+        "{edges:?}"
+    );
+    // The claim whose requirement did not resolve keeps its `by` edge and
+    // has no edge onward.
+    let dangling = id("Missing::volume");
+    let to_dangling = by
+        .iter()
+        .find(|e| e["target"] == dangling)
+        .expect("edge into the unresolved claim");
+    assert_eq!(to_dangling["source"], id("analyzed"));
+    assert!(!edges.iter().any(|e| e["source"] == dangling), "{edges:?}");
+}
+
+/// A `by` feature that has no node of its own (an attribute is a row)
+/// leaves from the nearest owner that draws.
+#[test]
+fn graph_satisfy_by_a_row_leaves_from_its_card() {
+    const SRC: &str = "package P {
+    part rig { attribute mass; }
+    requirement limit;
+    satisfy limit by rig.mass;
+}
+";
+    let mut r = resolved(SRC);
+    let g = sysmlv2_viz::graph(&mut r, None, &VizOptions::default()).unwrap();
+    let nodes = g["nodes"].as_array().unwrap();
+    let rig = nodes.iter().find(|n| n["label"] == "rig").expect("rig");
+    let by = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["role"] == "by")
+        .expect("by edge");
+    assert_eq!(by["source"], rig["id"]);
+}
+
+/// `verify R;` in a case's objective is a row of the case's card: the
+/// «verify» edge leaves the case, lands on the requirement (for a
+/// verified feature that is a row, on the requirement holding it) and
+/// carries the verification's identity, the row's own.
+#[test]
+fn graph_verify_in_an_objective_draws_an_edge_from_the_case() {
+    const SRC: &str = "package P {
+    part rig;
+    requirement spec { requirement volume { attribute level; } }
+    requirement other;
+    verification fill {
+        subject uut :> rig;
+        objective {
+            verify spec.volume.level;
+            verify other;
+            verify Missing::gone;
+        }
+    }
+}
+";
+    let mut r = resolved(SRC);
+    let g = sysmlv2_viz::graph(&mut r, None, &VizOptions::default()).unwrap();
+    let nodes = g["nodes"].as_array().unwrap();
+    let node = |label: &str| {
+        nodes
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("node {label}"))
+    };
+    let case = node("fill");
+    let verify: Vec<_> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "verify")
+        .collect();
+    // One per verification that resolved; the unresolved one draws none.
+    assert_eq!(verify.len(), 2, "{verify:?}");
+    let rows = case["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["role"] == "objective")
+        .expect("objective row")["rows"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (label, target) in [("spec.volume.level", "volume"), ("other", "other")] {
+        let row = rows.iter().find(|row| row["label"] == label).expect(label);
+        let edge = verify
+            .iter()
+            .find(|e| e["id"] == row["id"])
+            .unwrap_or_else(|| panic!("edge of {label}"));
+        assert_eq!(edge["source"], case["id"]);
+        assert_eq!(edge["target"], node(target)["id"]);
+        assert_eq!(edge["directed"], true);
+    }
+}
+
 #[test]
 fn graph_connector_ends_carry_roles() {
     const SRC: &str = "package Rig {

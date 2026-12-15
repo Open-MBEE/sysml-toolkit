@@ -533,6 +533,38 @@ fn referential_named_annotating_elements() {
     assert!(msgs[0].contains("unresolved reference `V::vDoc::x`"));
 }
 
+/// A relationship declared with a name is a member of its namespace under
+/// that name, so a qualified name reaches it, as it reaches a dependency.
+#[test]
+fn a_named_relationship_resolves_by_its_name() {
+    let mut model = Model::new();
+    model.add_source(
+        "t.kerml",
+        "package K {
+             class C;
+             class D :> C;
+             conjugation Conj conjugate C conjugates C;
+             specialization Spec subtype D specializes C;
+             dependency Dep from C to D;
+             feature f : C;
+             feature g : C;
+             inverting Inv inverse f of g;
+         }
+         package U {
+             alias A1 for K::Conj;
+             alias A2 for K::Spec;
+             alias A3 for K::Dep;
+             alias A4 for K::Inv;
+         }",
+    );
+    assert!(!model.has_errors(), "test source must parse cleanly");
+    let msgs: Vec<String> = validate_model(&model)
+        .into_iter()
+        .map(|(_, d)| d.message)
+        .collect();
+    assert!(msgs.is_empty(), "{msgs:#?}");
+}
+
 #[test]
 fn referential_alias_target() {
     let msgs = model_warnings("package P { part def V; alias W for Vehicel; }");

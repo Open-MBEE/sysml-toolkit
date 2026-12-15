@@ -104,6 +104,16 @@ pub fn conditional_property_capability(declaration: &str) -> Option<ConditionalP
             "Systems-Requirements-SatisfyRequirementUsage-satisfyingFeature"
         }
         "Kernel-Behaviors-Step-parameter" => "Kernel-Behaviors-Step-parameter",
+        "Kernel-Behaviors-Behavior-parameter" => "Kernel-Behaviors-Behavior-parameter",
+        "Kernel-Associations-Association-associationEnd" => {
+            "Kernel-Associations-Association-associationEnd"
+        }
+        "Systems-Connections-ConnectionDefinition-connectionEnd" => {
+            "Systems-Connections-ConnectionDefinition-connectionEnd"
+        }
+        "Systems-Interfaces-InterfaceDefinition-interfaceEnd" => {
+            "Systems-Interfaces-InterfaceDefinition-interfaceEnd"
+        }
         "Kernel-Behaviors-Behavior-step" => "Kernel-Behaviors-Behavior-step",
         "Kernel-Interactions-Flow-flowEnd" => "Kernel-Interactions-Flow-flowEnd",
         "Kernel-Metadata-MetadataFeature-metaclass" => "Kernel-Metadata-MetadataFeature-metaclass",
@@ -126,7 +136,100 @@ pub fn conditional_property_capability(declaration: &str) -> Option<ConditionalP
             "Systems-Views-RenderingUsage-renderingDefinition"
         }
         "Systems-Views-ViewDefinition-view" => "Systems-Views-ViewDefinition-view",
+        "Systems-Requirements-RequirementUsage-actorParameter" => {
+            "Systems-Requirements-RequirementUsage-actorParameter"
+        }
+        "Systems-Requirements-RequirementDefinition-actorParameter" => {
+            "Systems-Requirements-RequirementDefinition-actorParameter"
+        }
+        "Systems-Cases-CaseUsage-actorParameter" => "Systems-Cases-CaseUsage-actorParameter",
+        "Systems-Cases-CaseDefinition-actorParameter" => {
+            "Systems-Cases-CaseDefinition-actorParameter"
+        }
+        "Systems-Requirements-RequirementUsage-stakeholderParameter" => {
+            "Systems-Requirements-RequirementUsage-stakeholderParameter"
+        }
+        "Systems-Requirements-RequirementDefinition-stakeholderParameter" => {
+            "Systems-Requirements-RequirementDefinition-stakeholderParameter"
+        }
+        "Systems-Requirements-RequirementUsage-framedConcern" => {
+            "Systems-Requirements-RequirementUsage-framedConcern"
+        }
+        "Systems-Requirements-RequirementDefinition-framedConcern" => {
+            "Systems-Requirements-RequirementDefinition-framedConcern"
+        }
+        "Systems-Cases-CaseUsage-objectiveRequirement" => {
+            "Systems-Cases-CaseUsage-objectiveRequirement"
+        }
+        "Systems-Cases-CaseDefinition-objectiveRequirement" => {
+            "Systems-Cases-CaseDefinition-objectiveRequirement"
+        }
+        "Systems-AnalysisCases-AnalysisCaseUsage-resultExpression" => {
+            "Systems-AnalysisCases-AnalysisCaseUsage-resultExpression"
+        }
+        "Systems-AnalysisCases-AnalysisCaseDefinition-resultExpression" => {
+            "Systems-AnalysisCases-AnalysisCaseDefinition-resultExpression"
+        }
+        "Kernel-Functions-Function-expression" => "Kernel-Functions-Function-expression",
+        "Kernel-Associations-Association-relatedType" => {
+            "Kernel-Associations-Association-relatedType"
+        }
+        "Kernel-Associations-Association-sourceType" => {
+            "Kernel-Associations-Association-sourceType"
+        }
+        "Kernel-Associations-Association-targetType" => {
+            "Kernel-Associations-Association-targetType"
+        }
+        "Systems-Actions-ActionUsage-actionDefinition" => {
+            "Systems-Actions-ActionUsage-actionDefinition"
+        }
+        "Systems-States-StateUsage-stateDefinition" => "Systems-States-StateUsage-stateDefinition",
+        "Systems-Calculations-CalculationUsage-calculationDefinition" => {
+            "Systems-Calculations-CalculationUsage-calculationDefinition"
+        }
+        "Systems-Cases-CaseUsage-caseDefinition" => "Systems-Cases-CaseUsage-caseDefinition",
+        "Systems-AnalysisCases-AnalysisCaseUsage-analysisCaseDefinition" => {
+            "Systems-AnalysisCases-AnalysisCaseUsage-analysisCaseDefinition"
+        }
+        "Systems-VerificationCases-VerificationCaseUsage-verificationCaseDefinition" => {
+            "Systems-VerificationCases-VerificationCaseUsage-verificationCaseDefinition"
+        }
+        "Systems-UseCases-UseCaseUsage-useCaseDefinition" => {
+            "Systems-UseCases-UseCaseUsage-useCaseDefinition"
+        }
+        "Systems-Flows-FlowUsage-flowDefinition" => "Systems-Flows-FlowUsage-flowDefinition",
+        "Kernel-Interactions-Flow-interaction" => "Kernel-Interactions-Flow-interaction",
+        "Systems-Enumerations-EnumerationUsage-enumerationDefinition" => {
+            "Systems-Enumerations-EnumerationUsage-enumerationDefinition"
+        }
+        "Systems-Constraints-ConstraintUsage-constraintDefinition" => {
+            "Systems-Constraints-ConstraintUsage-constraintDefinition"
+        }
+        "Systems-Views-ViewpointUsage-viewpointDefinition" => {
+            "Systems-Views-ViewpointUsage-viewpointDefinition"
+        }
+        "Systems-Actions-ActionDefinition-action" => "Systems-Actions-ActionDefinition-action",
+        "Systems-States-StateDefinition-state" => "Systems-States-StateDefinition-state",
+        "Systems-Calculations-CalculationDefinition-calculation" => {
+            "Systems-Calculations-CalculationDefinition-calculation"
+        }
         "Systems-Views-ViewUsage-viewDefinition" => "Systems-Views-ViewUsage-viewDefinition",
+        "Kernel-Interactions-Flow-sourceOutputFeature" => {
+            "Kernel-Interactions-Flow-sourceOutputFeature"
+        }
+        "Kernel-Interactions-Flow-targetInputFeature" => {
+            "Kernel-Interactions-Flow-targetInputFeature"
+        }
+        "Systems-Views-ViewUsage-viewRendering" => "Systems-Views-ViewUsage-viewRendering",
+        "Systems-Views-ViewDefinition-viewRendering" => {
+            "Systems-Views-ViewDefinition-viewRendering"
+        }
+        "Systems-Views-ViewpointUsage-viewpointStakeholder" => {
+            "Systems-Views-ViewpointUsage-viewpointStakeholder"
+        }
+        "Systems-Views-ViewpointDefinition-viewpointStakeholder" => {
+            "Systems-Views-ViewpointDefinition-viewpointStakeholder"
+        }
         _ => return None,
     };
     Some(ConditionalPropertyCapability {
@@ -150,14 +253,53 @@ fn member_structure_capability(declaration: &str) -> bool {
             | "Systems-Actions-AcceptActionUsage-payloadParameter"
             | "Systems-Requirements-SatisfyRequirementUsage-satisfyingFeature"
     ) || subject_parameter_capability(declaration)
+        || membership_selection(declaration).is_some()
+        || association_type_capability(declaration)
+        || flow_end_position(declaration).is_some()
+        || view_rendering_capability(declaration)
+        || viewpoint_stakeholder_capability(declaration)
+}
+/// `Flow::sourceOutputFeature` and `Flow::targetInputFeature`: the first
+/// owned feature of the flow's first and second certified connector end
+/// (`deriveFlowSourceOutputFeature`, `deriveFlowTargetInputFeature`), by
+/// the position of the end read.
+fn flow_end_position(declaration: &str) -> Option<usize> {
+    match declaration {
+        "Kernel-Interactions-Flow-sourceOutputFeature" => Some(0),
+        "Kernel-Interactions-Flow-targetInputFeature" => Some(1),
+        _ => None,
+    }
+}
+/// A view's `viewRendering`: the rendering its first
+/// ViewRenderingMembership references, selected from the certified feature
+/// memberships, the inherited ones included.
+fn view_rendering_capability(declaration: &str) -> bool {
+    matches!(
+        declaration,
+        "Systems-Views-ViewUsage-viewRendering" | "Systems-Views-ViewDefinition-viewRendering"
+    )
+}
+/// A viewpoint's `viewpointStakeholder`: the stakeholder parameters of its
+/// framed concerns
+/// (`framedConcern.featureMembership->selectByKind(StakeholderMembership)
+/// .ownedStakeholderParameter`), each concern's read from its own
+/// certified feature memberships.
+fn viewpoint_stakeholder_capability(declaration: &str) -> bool {
+    matches!(
+        declaration,
+        "Systems-Views-ViewpointUsage-viewpointStakeholder"
+            | "Systems-Views-ViewpointDefinition-viewpointStakeholder"
+    )
 }
 /// The declarations that select, by kind, from one of the receiver's
 /// certified member lists: the list's declaration and the kind selected.
 /// A definition's or usage's `usage` and `directedUsage` are its features
 /// and directed features that are usages, `Behavior::step` the features
 /// that are steps (`deriveBehaviorStep`), `Flow::flowEnd` the connector
-/// ends that are flow ends, and a view or allocation definition's `view`
-/// or `allocation` the usages of that kind among its features.
+/// ends that are flow ends, and a view, allocation, action, state or
+/// calculation definition's `view`, `allocation`, `action`, `state` or
+/// `calculation` the usages of that kind among its features, and a
+/// function's `expression` the expressions among them.
 fn kind_selection(declaration: &str) -> Option<(&'static str, &'static str)> {
     Some(match declaration {
         "Systems-DefinitionAndUsage-Definition-usage"
@@ -174,17 +316,92 @@ fn kind_selection(declaration: &str) -> Option<(&'static str, &'static str)> {
         "Systems-Allocations-AllocationDefinition-allocation" => {
             ("Core-Types-Type-feature", "AllocationUsage")
         }
+        "Systems-Actions-ActionDefinition-action" => ("Core-Types-Type-feature", "ActionUsage"),
+        "Systems-States-StateDefinition-state" => ("Core-Types-Type-feature", "StateUsage"),
+        "Systems-Calculations-CalculationDefinition-calculation" => {
+            ("Core-Types-Type-feature", "CalculationUsage")
+        }
+        "Kernel-Functions-Function-expression" => ("Core-Types-Type-feature", "Expression"),
         _ => return None,
     })
 }
-/// `Step::parameter`, which redefines `Type::directedFeature`.
-const PARAMETER: &str = "Kernel-Behaviors-Step-parameter";
-/// The receivers `Step::parameter` is read on, as their certified directed
-/// features: the expressions (the calculation, constraint, requirement and
-/// case usages among them). The parameters of the other steps, and of
-/// behaviors, stay qualified.
-fn parameter_receiver(ty: &str) -> bool {
-    crate::metaclass::conforms(ty, "Expression")
+/// `Step::parameter` and `Behavior::parameter`, each of which redefines
+/// `Type::directedFeature`: the parameters of a step or a behavior are its
+/// certified directed features.
+fn parameter_capability(declaration: &str) -> bool {
+    matches!(
+        declaration,
+        "Kernel-Behaviors-Step-parameter" | "Kernel-Behaviors-Behavior-parameter"
+    )
+}
+/// The ends of an association, each of which redefines the end features of
+/// the one before: `Association::associationEnd` redefines
+/// `Type::endFeature`, `ConnectionDefinition::connectionEnd` redefines
+/// that, and `InterfaceDefinition::interfaceEnd` redefines that. Each is
+/// the receiver's certified end features, every one of which must be of
+/// the kind the declaration names.
+fn association_end_capability(declaration: &str) -> bool {
+    matches!(
+        declaration,
+        "Kernel-Associations-Association-associationEnd"
+            | "Systems-Connections-ConnectionDefinition-connectionEnd"
+            | "Systems-Interfaces-InterfaceDefinition-interfaceEnd"
+    )
+}
+/// The declarations that select, by the kind of membership that owns
+/// them, from the receiver's certified feature memberships, the inherited
+/// ones included: the membership kind, and whether the property is the
+/// first such member alone. A requirement's or case's actor and
+/// stakeholder parameters and a requirement's framed concerns are every
+/// such member (`featureMembership->selectByKind(ActorMembership)
+/// .ownedActorParameter` and its like); a case's objective and an analysis
+/// case's result expression are the first, the receiver's own before an
+/// inherited one.
+fn membership_selection(declaration: &str) -> Option<(&'static str, bool)> {
+    Some(match declaration {
+        "Systems-Requirements-RequirementUsage-actorParameter"
+        | "Systems-Requirements-RequirementDefinition-actorParameter"
+        | "Systems-Cases-CaseUsage-actorParameter"
+        | "Systems-Cases-CaseDefinition-actorParameter" => ("ActorMembership", false),
+        "Systems-Requirements-RequirementUsage-stakeholderParameter"
+        | "Systems-Requirements-RequirementDefinition-stakeholderParameter" => {
+            ("StakeholderMembership", false)
+        }
+        "Systems-Requirements-RequirementUsage-framedConcern"
+        | "Systems-Requirements-RequirementDefinition-framedConcern" => {
+            ("FramedConcernMembership", false)
+        }
+        "Systems-Cases-CaseUsage-objectiveRequirement"
+        | "Systems-Cases-CaseDefinition-objectiveRequirement" => ("ObjectiveMembership", true),
+        "Systems-AnalysisCases-AnalysisCaseUsage-resultExpression"
+        | "Systems-AnalysisCases-AnalysisCaseDefinition-resultExpression" => {
+            ("ResultExpressionMembership", true)
+        }
+        _ => return None,
+    })
+}
+/// The membership selections whose declaration subsets a list of the
+/// receiver's own members: a requirement's framed concerns subset its
+/// required constraints, and an analysis case's result expression its owned
+/// features.
+fn owned_selection(declaration: &str) -> bool {
+    matches!(
+        declaration,
+        "Systems-Requirements-RequirementUsage-framedConcern"
+            | "Systems-Requirements-RequirementDefinition-framedConcern"
+            | "Systems-AnalysisCases-AnalysisCaseUsage-resultExpression"
+            | "Systems-AnalysisCases-AnalysisCaseDefinition-resultExpression"
+    )
+}
+/// `Association::relatedType` and the source and target types selected
+/// from it: the types of the association's ends, in end order.
+pub(super) fn association_type_capability(declaration: &str) -> bool {
+    matches!(
+        declaration,
+        "Kernel-Associations-Association-relatedType"
+            | "Kernel-Associations-Association-sourceType"
+            | "Kernel-Associations-Association-targetType"
+    )
 }
 fn subject_parameter_capability(declaration: &str) -> bool {
     matches!(
@@ -612,14 +829,12 @@ impl CheckedRow {
         // expansion and retains its existing typed qualification.
         if (effective.id.starts_with("Core-Types-Type-")
             || member_structure_capability(effective.id)
-            || effective.id == PARAMETER
+            || parameter_capability(effective.id)
+            || association_end_capability(effective.id)
             || kind_selection(effective.id).is_some())
             && effective.id != "Core-Types-Type-input"
             && !crate::json::type_features::supported_root(r.element_type(e))
         {
-            return None;
-        }
-        if effective.id == PARAMETER && !parameter_receiver(r.element_type(e)) {
             return None;
         }
         if matches!(
@@ -790,8 +1005,13 @@ impl CheckedRow {
             // are not certified refuses there.
             return self.returned_parameter(r, e, requested, effective);
         }
-        if effective.id == PARAMETER {
-            let value = self.read_features(r, e, "Core-Types-Type-directedFeature")?;
+        if parameter_capability(effective.id) || association_end_capability(effective.id) {
+            let list = if parameter_capability(effective.id) {
+                "Core-Types-Type-directedFeature"
+            } else {
+                "Core-Types-Type-endFeature"
+            };
+            let value = self.read_features(r, e, list)?;
             let handles = local_handles(&value);
             validate_references(r, effective, &handles)?;
             validate_references(r, requested, &handles)?;
@@ -947,6 +1167,161 @@ impl CheckedRow {
                 requested,
             ));
         }
+        if let Some((kind, first)) = membership_selection(effective.id) {
+            let value = self.read_features(r, e, "Core-Types-Type-featureMembership")?;
+            let memberships = local_handles(&value);
+            self.charge(memberships.len())?;
+            let selected: Vec<_> = memberships
+                .into_iter()
+                .filter(|&m| r.element_type(m) == kind)
+                .take(if first { 1 } else { usize::MAX })
+                .collect();
+            if owned_selection(effective.id) {
+                // The rule selects from the feature memberships, the
+                // inherited ones included, while the property subsets a
+                // list of the receiver's own members (`requiredConstraint`,
+                // `ownedFeature`). Where the two readings differ, on a
+                // selected member the receiver inherits, neither is
+                // certified.
+                let owned = &self
+                    .features
+                    .get(&e.0)
+                    .expect("complete current certificate")
+                    .owned_feature_memberships;
+                if selected.iter().any(|m| !owned.contains(m)) {
+                    return Err(PropertyError::Approximate);
+                }
+            }
+            let refs: Vec<_> = selected
+                .into_iter()
+                .filter_map(|m| r.d_owned_member_element(m))
+                .collect();
+            validate_references(r, effective, &refs)?;
+            validate_references(r, requested, &refs)?;
+            return Ok(shaped(
+                refs.into_iter().map(Reference::Element).collect(),
+                requested,
+            ));
+        }
+        if let Some(position) = flow_end_position(effective.id) {
+            let value = self.read_features(r, e, "Kernel-Connectors-Connector-connectorEnd")?;
+            let refs: Vec<ElementRef> = match local_handles(&value).get(position) {
+                // The end's own features, in the order its checked owned
+                // feature memberships hold them: the first, if any.
+                Some(&end) => {
+                    let rows = self.checked_owned_relationships(r, end)?;
+                    self.charge(rows.len().saturating_add(1))?;
+                    rows.into_iter()
+                        .filter(|&m| r.is_kind(m, "FeatureMembership"))
+                        .filter_map(|m| r.d_owned_member_element(m))
+                        .take(1)
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            validate_references(r, effective, &refs)?;
+            validate_references(r, requested, &refs)?;
+            return Ok(shaped(
+                refs.into_iter().map(Reference::Element).collect(),
+                requested,
+            ));
+        }
+        if view_rendering_capability(effective.id) {
+            let value = self.read_features(r, e, "Core-Types-Type-featureMembership")?;
+            let memberships = local_handles(&value);
+            self.charge(memberships.len().saturating_add(4))?;
+            let rendering = memberships
+                .into_iter()
+                .find(|&m| r.element_type(m) == "ViewRenderingMembership")
+                .and_then(|m| r.d_referenced_member(m, "RenderingUsage"));
+            if let Some(Reference::Unresolved(spelling)) = rendering {
+                return Err(PropertyError::UnresolvedReference(spelling));
+            }
+            let refs: Vec<Reference> = rendering.into_iter().collect();
+            validate_mixed_references(r, effective, &refs)?;
+            validate_mixed_references(r, requested, &refs)?;
+            return Ok(shaped(refs, requested));
+        }
+        if viewpoint_stakeholder_capability(effective.id) {
+            // The framed concerns as the receiver's own kind declares them,
+            // so a viewpoint whose framed concerns are refused has no
+            // answer here either.
+            let concerns = match self
+                .read(r, e, "framedConcern")
+                .unwrap_or(Err(PropertyError::Approximate))?
+            {
+                DerivedValue::Elements(concerns) => concerns,
+                DerivedValue::References(refs) => {
+                    let mut concerns = Vec::with_capacity(refs.len());
+                    for reference in refs {
+                        match reference {
+                            Reference::Element(concern) => concerns.push(concern),
+                            _ => return Err(PropertyError::Approximate),
+                        }
+                    }
+                    concerns
+                }
+                _ => return Err(PropertyError::Approximate),
+            };
+            // An ordered set: each stakeholder once, in the order of the
+            // concerns and of each concern's feature memberships.
+            let mut refs: Vec<ElementRef> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for concern in concerns {
+                if !crate::json::type_features::supported_root(r.element_type(concern)) {
+                    return Err(PropertyError::Approximate);
+                }
+                let value = self.read_features(r, concern, "Core-Types-Type-featureMembership")?;
+                let memberships = local_handles(&value);
+                self.charge(memberships.len())?;
+                for stakeholder in memberships
+                    .into_iter()
+                    .filter(|&m| r.element_type(m) == "StakeholderMembership")
+                    .filter_map(|m| r.d_owned_member_element(m))
+                {
+                    if seen.insert(stakeholder) {
+                        refs.push(stakeholder);
+                    }
+                }
+            }
+            validate_references(r, effective, &refs)?;
+            validate_references(r, requested, &refs)?;
+            return Ok(shaped(
+                refs.into_iter().map(Reference::Element).collect(),
+                requested,
+            ));
+        }
+        if association_type_capability(effective.id) {
+            // `relatedType = associationEnd.type`: every end's complete
+            // types in end order, an ordered, non-unique sequence. The
+            // source type is its first, the target types the rest as an
+            // ordered set.
+            let value = self.read_features(r, e, "Core-Types-Type-endFeature")?;
+            let mut related: Vec<ElementRef> = Vec::new();
+            for end in local_handles(&value) {
+                related.extend(self.type_projection(r, end)?);
+            }
+            self.charge(related.len())?;
+            let refs: Vec<ElementRef> = match effective.name {
+                "relatedType" => related,
+                "sourceType" => related.into_iter().take(1).collect(),
+                _ => {
+                    let mut targets: Vec<ElementRef> = Vec::new();
+                    for target in related.into_iter().skip(1) {
+                        if !targets.contains(&target) {
+                            targets.push(target);
+                        }
+                    }
+                    targets
+                }
+            };
+            validate_references(r, effective, &refs)?;
+            validate_references(r, requested, &refs)?;
+            return Ok(shaped(
+                refs.into_iter().map(Reference::Element).collect(),
+                requested,
+            ));
+        }
         if effective.id == "Systems-Requirements-SatisfyRequirementUsage-satisfyingFeature" {
             let refs: Vec<_> = self.satisfying_feature(r, e)?.into_iter().collect();
             validate_mixed_references(r, effective, &refs)?;
@@ -1019,7 +1394,19 @@ impl CheckedRow {
             | "Systems-Views-ViewUsage-viewDefinition"
             | "Systems-Allocations-AllocationUsage-allocationDefinition"
             | "Systems-Metadata-MetadataUsage-metadataDefinition"
-            | "Kernel-Metadata-MetadataFeature-metaclass" => {
+            | "Kernel-Metadata-MetadataFeature-metaclass"
+            | "Systems-Actions-ActionUsage-actionDefinition"
+            | "Systems-States-StateUsage-stateDefinition"
+            | "Systems-Calculations-CalculationUsage-calculationDefinition"
+            | "Systems-Cases-CaseUsage-caseDefinition"
+            | "Systems-AnalysisCases-AnalysisCaseUsage-analysisCaseDefinition"
+            | "Systems-VerificationCases-VerificationCaseUsage-verificationCaseDefinition"
+            | "Systems-UseCases-UseCaseUsage-useCaseDefinition"
+            | "Systems-Flows-FlowUsage-flowDefinition"
+            | "Kernel-Interactions-Flow-interaction"
+            | "Systems-Enumerations-EnumerationUsage-enumerationDefinition"
+            | "Systems-Constraints-ConstraintUsage-constraintDefinition"
+            | "Systems-Views-ViewpointUsage-viewpointDefinition" => {
                 report.types.as_ref().map(Vec::as_slice).map_err(|e| *e)
             }
             "Kernel-Behaviors-Step-behavior" => {
@@ -1069,8 +1456,35 @@ impl CheckedRow {
             // `deriveMetadataFeatureMetaclass`: the types that are
             // metaclasses, of which the first is taken below.
             "Kernel-Metadata-MetadataFeature-metaclass" => Some("Metaclass"),
+            // A verification case's definitions subset its case
+            // definitions; every other definition of a behavioral usage
+            // redefines the complete collection and validates every type.
+            "Systems-VerificationCases-VerificationCaseUsage-verificationCaseDefinition" => {
+                Some("VerificationCaseDefinition")
+            }
             _ => None,
         };
+        if effective.id
+            == "Systems-VerificationCases-VerificationCaseUsage-verificationCaseDefinition"
+        {
+            // What it subsets holds at most one case definition and
+            // redefines the complete collection: where that is refused
+            // (several types, or one that is no case definition) no subset
+            // of it is certified either.
+            if refs.len() > 1 {
+                return Err(PropertyError::InvalidValue(
+                    "multiple values for a single-valued redefinition".into(),
+                ));
+            }
+            if refs
+                .iter()
+                .any(|e| !crate::metaclass::conforms(r.element_type(*e), "CaseDefinition"))
+            {
+                return Err(PropertyError::InvalidValue(
+                    "expected CaseDefinition".into(),
+                ));
+            }
+        }
         let mut refs: Vec<_> = refs
             .iter()
             .copied()
@@ -1944,10 +2358,14 @@ mod tests {
         ] {
             assert!(row.read(&mut r, f, name).unwrap().is_ok(), "{name}");
         }
-        assert!(
-            row.read(&mut r, f, "directedFeature").is_none(),
-            "Behavior parameter override remains qualified"
-        );
+        // A behavior's directed features read as its parameters, which
+        // redefine them: the same certificate, in the same order.
+        let directed = row.read(&mut r, f, "directedFeature").unwrap().unwrap();
+        assert_eq!(row.read(&mut r, f, "parameter").unwrap().unwrap(), directed);
+        let DerivedValue::References(directed) = directed else {
+            panic!("a list");
+        };
+        assert_eq!(directed.len(), 3, "a, b and the result");
         assert!(
             row.read_namespace(&mut r, f, "Root-Namespaces-Namespace-membership")
                 .is_ok()

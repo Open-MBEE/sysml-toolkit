@@ -458,3 +458,107 @@ fn member_imports_keep_their_qualification_when_a_shorter_suffix_does_not_resolv
         );
     }
 }
+
+/// A context that holds no reference of its own answers from the body it
+/// is declared in: the spelling is the same from every member of one
+/// namespace, typed or not.
+#[test]
+fn minimal_spelling_is_the_same_from_a_context_without_a_reference() {
+    let mut s = Session::from_sources(vec![(
+        "t.sysml".into(),
+        "package Units {
+    attribute def Mass;
+    attribute kilogram : Mass;
+}
+package Cars {
+    private import Units::*;
+    part def Car {
+        attribute typed : Mass;
+        attribute untyped;
+        part nested {
+            attribute deep;
+        }
+    }
+}
+package Elsewhere {
+    part def Other {
+        attribute plain;
+    }
+}
+"
+        .into(),
+    )])
+    .expect("parses");
+    let at = |s: &mut Session, name: &str| s.resolved().resolve_qualified(name).unwrap();
+    let kilogram = at(&mut s, "Units::kilogram");
+    for context in [
+        "Cars::Car::typed",
+        "Cars::Car::untyped",
+        "Cars::Car::nested::deep",
+        "Cars::Car",
+    ] {
+        let ctx = at(&mut s, context);
+        assert_eq!(
+            s.minimal_spelling(ctx, kilogram).as_deref(),
+            Some("kilogram"),
+            "{context}"
+        );
+    }
+    // Where the import does not reach, the qualified name is still needed.
+    let plain = at(&mut s, "Elsewhere::Other::plain");
+    assert_eq!(
+        s.minimal_spelling(plain, kilogram).as_deref(),
+        Some("Units::kilogram")
+    );
+}
+
+#[test]
+fn minimal_spelling_ignores_imports_inside_the_context_body() {
+    let mut s = session(
+        "package Lib { part def B; }
+         package Q {
+             part outer {
+                 private import Lib::*;
+                 part child : B;
+             }
+         }",
+    );
+    let outer = s.resolved().resolve_qualified("Q::outer").unwrap();
+    let target = s.resolved().resolve_qualified("Lib::B").unwrap();
+    let spelling = s.minimal_spelling(outer, target).unwrap();
+    assert_eq!(spelling, "Lib::B");
+    let mut edit = s.edit();
+    edit.set_feature_type(outer, &spelling);
+    edit.commit().unwrap();
+    let outer = s.resolved().resolve_qualified("Q::outer").unwrap();
+    let target = s.resolved().resolve_qualified("Lib::B").unwrap();
+    assert_eq!(s.resolved().typings(outer), vec![target]);
+}
+
+#[test]
+fn minimal_spelling_uses_root_imports_for_top_level_declarations() {
+    let mut s = session("package Lib { part def B; } private import Lib::*; part x : B; part y;");
+    let target = s.resolved().resolve_qualified("Lib::B").unwrap();
+    for name in ["x", "y"] {
+        let context = s.resolved().resolve_qualified(name).unwrap();
+        assert_eq!(s.minimal_spelling(context, target).as_deref(), Some("B"));
+    }
+}
+
+#[test]
+fn minimal_spelling_uses_global_root_when_a_package_is_shadowed() {
+    let mut s = session(
+        "package Lib { part def B; }
+         package Q { package Lib { part def B; } part x; }",
+    );
+    let x = s.resolved().resolve_qualified("Q::x").unwrap();
+    let target = s.resolved().resolve_qualified("Lib::B").unwrap();
+    let spelling = s.minimal_spelling(x, target).unwrap();
+    assert_eq!(spelling, "$::Lib::B");
+    let mut edit = s.edit();
+    edit.set_feature_type(x, &spelling);
+    edit.commit().unwrap();
+    let x = s.resolved().resolve_qualified("Q::x").unwrap();
+    let target = s.resolved().resolve_qualified("Lib::B").unwrap();
+    assert_eq!(s.resolved().typings(x), vec![target]);
+}

@@ -260,6 +260,21 @@ impl ResolvedModel {
             let _ = self.b.ensure_semantic_graph();
             self.sync_semantic_publication();
         }
+        // An association's types read its ends and then every end's types.
+        // The first member list read on a model prepares the shared proof
+        // inputs and spends most of one read's allowance doing it, so the
+        // ends are read first in a read of their own: their certificate is
+        // kept on the row, and the read that follows has its whole
+        // allowance for the ends' types, as it would on a model already
+        // read from.
+        if semantic_catalog::property(self.element_type(e), name)
+            .and_then(|(_, effective)| effective)
+            .is_some_and(|effective| certified_types::association_type_capability(effective.id))
+        {
+            let mut row = self.take_checked_row();
+            let _ = self.property_with_row(e, "endFeature", &mut row);
+            self.checked_row = row;
+        }
     }
 
     /// The kept checked row, begun for one public read. The row keeps the

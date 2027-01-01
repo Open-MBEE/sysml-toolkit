@@ -111,6 +111,88 @@ pub fn explicit_id_map(
     (pairs, unmatched)
 }
 
+// The text builder supplies a declared "~P" for the implicit conjugate of
+// port def P. An interchange document can instead expose only its effective
+// name. Recover that one pairing segment from the owning port's declaration,
+// never from a generic display name or an unrelated conjugation.
+fn conjugate_pairing_names(elements: &[Value]) -> Vec<(usize, String)> {
+    if !elements.iter().any(|e| {
+        e["@type"] == "ConjugatedPortDefinition"
+            && e["declaredName"].is_null()
+            && e["name"].is_string()
+    }) {
+        return Vec::new();
+    }
+    let by_id: HashMap<_, _> = elements
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((e["@id"].as_str()?, i)))
+        .collect();
+    if by_id.len() != elements.len() {
+        return Vec::new();
+    }
+    let index = |r: &Value| by_id.get(r["@id"].as_str()?).copied();
+    // Compact rows need not carry the full graph's derived references.
+    let agrees = |reference: &Value, target: &Value| {
+        reference.is_null() || reference["@id"] == target["@id"]
+    };
+    elements
+        .iter()
+        .filter(|e| e["@type"] == "PortDefinition")
+        .filter_map(|port| {
+            let declared = port["declaredName"].as_str()?;
+            // Require the unique owned conjugate, even if a projection names a target.
+            let mut child = None;
+            for link in port["ownedRelationship"].as_array()? {
+                let member = &elements[index(link)?];
+                if member["@type"] != "OwningMembership" {
+                    continue;
+                }
+                let targets = member["ownedRelatedElement"].as_array()?;
+                for target in targets {
+                    let i = index(target)?;
+                    if elements[i]["@type"] == "ConjugatedPortDefinition" {
+                        if child.is_some() || targets.len() != 1 {
+                            return None;
+                        }
+                        child = Some((member, i));
+                    }
+                }
+            }
+            let (membership, i) = child?;
+            let conjugate = &elements[i];
+            let [edge] = conjugate["ownedRelationship"].as_array()?.as_slice() else {
+                return None;
+            };
+            let relation = &elements[index(edge)?];
+            let name = format!("~{declared}");
+            if declared.is_empty()
+                || !conjugate["declaredName"].is_null()
+                || !conjugate["declaredShortName"].is_null()
+                || conjugate["name"] != name
+                || membership["isImplied"] == true
+                || relation["isImplied"] == true
+                || !agrees(&port["conjugatedPortDefinition"], conjugate)
+                || !agrees(&conjugate["owner"], port)
+                || !agrees(&conjugate["owningMembership"], membership)
+                || !agrees(&conjugate["ownedPortConjugator"], relation)
+                || !agrees(&conjugate["ownedConjugator"], relation)
+                || !agrees(&relation["owningType"], conjugate)
+                || membership["owningRelatedElement"]["@id"] != port["@id"]
+                || conjugate["owningRelationship"]["@id"] != membership["@id"]
+                || relation["@type"] != "PortConjugation"
+                || relation["owningRelatedElement"]["@id"] != conjugate["@id"]
+                || relation["conjugatedType"]["@id"] != conjugate["@id"]
+                || relation["originalPortDefinition"]["@id"] != port["@id"]
+                || relation["originalType"]["@id"] != port["@id"]
+            {
+                return None;
+            }
+            Some((i, name))
+        })
+        .collect()
+}
+
 fn paired_id_map(
     document: &Value,
     emitted: &Value,
@@ -196,6 +278,13 @@ fn paired_id_map(
                     }
                 }
             }
+        }
+    }
+    // This private copy is only for pairing. The payload, the lifted model
+    // and the versioned identity derivation all keep their original inputs.
+    if let Some(elements) = pairing_document.as_array() {
+        for (i, name) in conjugate_pairing_names(elements) {
+            pairing_document.to_mut()[i]["declaredName"] = Value::String(name);
         }
     }
     // Both walks name their chains in one table, so equal chains have one
@@ -755,6 +844,64 @@ mod pairing_tests {
             ids.push((Uuid::parse_str(id).unwrap(), given));
         }
         (serde_json::from_str(&text).unwrap(), emitted, ids)
+    }
+
+    #[test]
+    fn only_a_proven_implicit_conjugate_can_borrow_a_pairing_segment() {
+        let (mut document, emitted, _) = bare_package_document("package P { port def Signal; }");
+        let rows = document.as_array_mut().unwrap();
+        let find = |kind: &str| rows.iter().position(|row| row["@type"] == kind).unwrap();
+        let port = find("PortDefinition");
+        let child = find("ConjugatedPortDefinition");
+        let edge = find("PortConjugation");
+        let member = rows
+            .iter()
+            .position(|row| row["@id"] == rows[child]["owningRelationship"]["@id"])
+            .unwrap();
+        let wrong = json!({"@id": rows[find("Package")]["@id"]});
+        let id = Uuid::parse_str(rows[child]["@id"].as_str().unwrap()).unwrap();
+        rows[child]["name"] = rows[child]["declaredName"].take();
+
+        assert_eq!(
+            conjugate_pairing_names(rows),
+            vec![(child, "~Signal".to_owned())]
+        );
+        let mut duplicate = rows[port]["ownedRelationship"].clone();
+        duplicate
+            .as_array_mut()
+            .unwrap()
+            .push(rows[child]["owningRelationship"].clone());
+        for (index, key, value) in [
+            (child, "name", Value::Null),
+            (child, "name", json!("~Other")),
+            (child, "declaredName", json!("Other")),
+            (child, "declaredShortName", json!("Other")),
+            (child, "owner", wrong.clone()),
+            (child, "ownedPortConjugator", wrong.clone()),
+            (child, "ownedRelationship", json!([])),
+            (port, "@type", json!("PartDefinition")),
+            (port, "declaredName", Value::Null),
+            (port, "conjugatedPortDefinition", wrong.clone()),
+            (port, "ownedRelationship", duplicate),
+            (member, "owningRelatedElement", wrong.clone()),
+            (member, "isImplied", json!(true)),
+            (edge, "@type", json!("Conjugation")),
+            (edge, "conjugatedType", wrong.clone()),
+            (edge, "originalType", wrong.clone()),
+            (edge, "originalPortDefinition", wrong),
+        ] {
+            let mut other = document.clone();
+            other[index][key] = value;
+            assert!(
+                conjugate_pairing_names(other.as_array().unwrap()).is_empty(),
+                "{index} {key}"
+            );
+            let (pairs, _) = paired_id_map(&other, &emitted, &|_| None, &mut Vec::new());
+            assert!(
+                !pairs.values().any(|(given, _)| *given == id),
+                "{index} {key}"
+            );
+        }
     }
 
     #[test]

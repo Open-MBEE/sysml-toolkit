@@ -63,6 +63,40 @@ fn explicit_ids_relate_the_documents_ids_to_the_derived_ones() {
 }
 
 #[test]
+fn an_implicit_conjugate_with_only_its_effective_name_keeps_foreign_ids() {
+    // The full graph can expose a conjugate's effective name without a declaration.
+    // Two scopes with the same leaf name keep the ownership paths significant.
+    for source in [
+        "package P { port def Signal; part def Node { in port input : Signal; out port output : Signal; } part def Pair { part a : Node; part b : Node; connection link connect a.output to b.input; } }",
+        "package P { package A { port def Signal; } package B { port def Signal; } }",
+    ] {
+        let file = "ports.sysml".to_owned();
+        let authored = Session::from_sources(vec![(file.clone(), source.into())]).unwrap();
+        let (mut document, expected) = under_foreign_ids(&authored.to_compact_json());
+        let rows = document.as_array_mut().unwrap();
+        for row in rows
+            .iter_mut()
+            .filter(|row| row["@type"] == "ConjugatedPortDefinition")
+        {
+            assert_eq!(row["declaredName"], "~Signal");
+            row["name"] = row["declaredName"].take();
+        }
+        rows.reverse();
+        let unchanged = document.clone();
+        let loaded = Session::from_interchange_json_named(&document, None, &[file]).unwrap();
+        assert_eq!(document, unchanged);
+        assert!(loaded.warnings().is_empty(), "{:?}", loaded.warnings());
+        assert_eq!(
+            loaded
+                .explicit_ids()
+                .into_iter()
+                .collect::<BTreeMap<_, _>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn the_derived_side_is_what_a_session_over_the_lifted_text_gives() {
     let original =
         Session::from_sources(vec![("Plant.sysml".into(), MODEL.into())]).expect("parses");
